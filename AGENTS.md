@@ -93,6 +93,15 @@ layout or a workspace to return to, it does not belong here.
   again for every rebuilt binary. Tests avoid it: `Session::program` in
   `crates/dogr-backend/tests/common/mod.rs` runs everything in `<root>/work`.
   Keep that, and start any hand-run core from `/var/tmp` or your home folder.
+- Build output goes where cargo's own `CARGO_TARGET_DIR` says, `target/` when it
+  is unset. A machine may point it elsewhere (say, a bigger disk), and
+  `AGENTS.local.md` says where this one does: read it before running `cargo` or
+  `just`. So never write a literal `target/` into a script: use
+  `${CARGO_TARGET_DIR:-target}` as `scripts/install-local.sh` does, or
+  `env!("CARGO_BIN_EXE_dogr-backend")` in a test. If the configured folder's disk
+  is not mounted, stop and tell the maintainer: do not create the folder
+  yourself and do not fall back to `target/`. Unchecked: the Windows `just test`
+  recipe still passes `target/debug` to `scripts/fetch-conpty.ps1`.
 - `just install` replaces the installed binary and restarts core. Running terminals are kept. It restarts through `scripts/restart-core.sh`, so a core it has to start inherits only the login variables that script lists, not the rest of your shell's. Never run a bare `dgrn server start` or an autostarting `dgrn` command from an agent shell when no core is running: that core, and every terminal it opens, takes your env.
 - Real-agent smokes (Claude Code with haiku, Pi with a cheap model) cost
   money. Ask before running them.

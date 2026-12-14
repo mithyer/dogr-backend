@@ -1,0 +1,92 @@
+use super::*;
+use crate::history::flags;
+use crate::relay::Relay;
+use std::path::PathBuf;
+
+/// A scratch directory under the tests' temp folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        Scratch(crate::test_tmp().join(format!("dgrn-tap-{}", crate::platform::random_hex())))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn texts(tap: &Tap) -> Vec<String> {
+    let all = tap.history().read(0, usize::MAX).unwrap();
+    all.into_iter().map(|l| l.text).collect()
+}
+
+#[test]
+fn one_huge_write_loses_no_row_even_when_the_scrollback_is_small() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(20, 4, 1 << 14);
+    let mut tap = Tap::open(&dir.0, &mut screen, Start::Top, false).unwrap();
+    let mut relay = Relay::default();
+    let output: String = (0..20_000).map(|i| format!("line {i}\r\n")).collect();
+    tap.feed(&mut relay, &mut screen, output.as_bytes());
+    tap.finish(&mut screen);
+    let got = texts(&tap);
+    let expected: Vec<String> = (0..20_000).map(|i| format!("line {i}")).collect();
+    assert_eq!(got.len(), expected.len());
+    assert_eq!(got, expected);
+    let stored = tap.history().read(0, usize::MAX).unwrap();
+    assert!(stored.iter().all(|l| l.flags & flags::GAP_BEFORE == 0), "no gap");
+}
+
+#[test]
+fn viewers_get_the_same_bytes_with_a_tap_as_without() {
+    let dir = Scratch::new();
+    let mut with = Screen::new(20, 4, 1 << 20);
+    let mut tap = Tap::open(&dir.0, &mut with, Start::Top, false).unwrap();
+    let (mut relay_with, mut relay_without) = (Relay::default(), Relay::default());
+    let mut without = Screen::new(20, 4, 1 << 20);
+    // Escape sequences split anywhere, a query the screen answers, and plain text.
+    let input = "plain\r\n\x1b[31mred\x1b[0m\r\n\x1b[6n\x1b]0;title\x07tail\r\n".repeat(200);
+    let bytes = input.as_bytes();
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for part in bytes.chunks(333) {
+        a.extend(tap.feed(&mut relay_with, &mut with, part));
+        b.extend(relay_without.feed(&mut without, part));
+    }
+    assert_eq!(a, b);
+    assert_eq!(with.plain_text(), without.plain_text());
+}
+
+#[test]
+fn finishing_makes_the_screen_lines_readable_and_keeps_them_across_a_reopen() {
+    let dir = Scratch::new();
+    {
+        let mut screen = Screen::new(20, 4, 1 << 20);
+        let mut tap = Tap::open(&dir.0, &mut screen, Start::Top, false).unwrap();
+        let mut relay = Relay::default();
+        tap.feed(&mut relay, &mut screen, b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        tap.finish(&mut screen);
+        assert_eq!(texts(&tap), ["one", "two", "three", "four", "five"]);
+        assert!(tap.history().wait(std::time::Duration::from_secs(5)));
+    }
+    let mut screen = Screen::new(20, 4, 1 << 20);
+    let tap = Tap::open(&dir.0, &mut screen, Start::Top, true).unwrap();
+    assert_eq!(texts(&tap), ["one", "two", "three", "four", "five"]);
+    assert_eq!(tap.history().next_seq(), 5);
+}
+
+#[test]
+fn the_live_row_is_where_the_unexported_text_starts() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(10, 3, 1 << 20);
+    let mut tap = Tap::open(&dir.0, &mut screen, Start::Top, false).unwrap();
+    let mut relay = Relay::default();
+    tap.feed(&mut relay, &mut screen, b"a\r\nb\r\nc\r\nd\r\ne");
+    // `a` and `b` are in scrollback and exported; `c`, `d` and `e` are on the screen.
+    assert_eq!(texts(&tap), ["a", "b"]);
+    let row = tap.live_row(&screen).unwrap();
+    assert_eq!(screen.plain_text_from(row), "c\nd\ne");
+    assert_eq!(tap.history().next_seq(), 2);
+}

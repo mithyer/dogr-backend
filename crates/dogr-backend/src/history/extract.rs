@@ -25,18 +25,100 @@ pub struct Extractor {
     pending: u16,
     /// The alternate screen was active at the last run.
     was_alt: bool,
+    /// `finish` ran: the screen's rows are exported and no more are taken.
+    finished: bool,
 }
 
 impl Extractor {
-    /// Start extracting a screen from its top row, and keep growing the screen from pulling rows back out of
-    /// scrollback (an exported row must not return to the active screen).
+    /// Start extracting a screen from the top of its active screen, so whatever is in its scrollback is never
+    /// exported. Growing the screen no longer pulls rows back out of scrollback (an exported row must not return to
+    /// the active screen).
     ///
     /// * `screen` - a screen on its primary buffer.
     ///
     /// Returns `None` when the screen cannot track a row.
     pub fn new(screen: &mut Screen) -> Option<Extractor> {
+        Self::at(screen, screen.scrollback_rows())
+    }
+
+    /// Start extracting at the cursor row: everything painted above it (a restored old screen and its banner) is
+    /// display only and never exported. Nothing is exported until output scrolls the cursor row into scrollback.
+    ///
+    /// * `screen` - a screen on its primary buffer.
+    ///
+    /// Returns `None` when the screen cannot track a row.
+    pub fn at_cursor(screen: &mut Screen) -> Option<Extractor> {
+        Self::at(screen, screen.cursor_screen_row())
+    }
+
+    /// Continue on a screen restored from a snapshot of one this extractor had run on: every complete line was
+    /// exported, so the mark goes back to where the unfinished line that straddles the scrollback edge starts.
+    ///
+    /// * `screen` - the restored screen.
+    ///
+    /// Returns `None` when the screen cannot track a row.
+    pub fn resume(screen: &mut Screen) -> Option<Extractor> {
+        let mut row = screen.scrollback_rows();
+        while row > 0 && screen.row_wraps(row - 1) == Some(true) {
+            row -= 1;
+        }
+        Self::at(screen, row)
+    }
+
+    fn at(screen: &mut Screen, row: u32) -> Option<Extractor> {
         screen.set_resize_pull_scrollback(false);
-        Some(Extractor { mark: screen.track_row(screen.scrollback_rows())?, pending: 0, was_alt: false })
+        Some(Extractor { mark: screen.track_row(row)?, pending: 0, was_alt: false, finished: false })
+    }
+
+    /// The screen row where text that is not exported yet begins, or `None` when the mark was lost.
+    ///
+    /// * `screen` - the screen the extractor runs on.
+    pub fn row(&self, screen: &Screen) -> Option<u32> {
+        screen.tracked_row(&self.mark)
+    }
+
+    /// Say that the lines before the next one are missing from the store (a screen rebuilt from replay).
+    pub fn mark_gap(&mut self) {
+        self.pending |= flags::GAP_BEFORE;
+    }
+
+    /// End of the terminal: export the lines still on the screen, from the mark down to the last row with text.
+    /// Does nothing on the alternate screen, which is never exported, or when called again.
+    ///
+    /// * `screen` - the screen the terminal ends with.
+    /// * `emit` - receives each line, once, in order.
+    pub fn finish(&mut self, screen: &mut Screen, emit: &mut impl FnMut(Line)) {
+        if self.finished {
+            return;
+        }
+        self.run(screen, b"", emit);
+        self.finished = true;
+        if screen.alt_screen() {
+            return;
+        }
+        let Some(first) = screen.tracked_row(&self.mark) else { return };
+        let end = screen.scrollback_rows() + u32::from(screen.size().1);
+        let (mut lines, mut group) = (Vec::new(), Vec::new());
+        for y in first..end {
+            let Some(row) = screen.read_row(y) else { break };
+            let wraps = row.wrap;
+            group.push(row);
+            if !wraps {
+                lines.push(encode(&group));
+                group.clear();
+            }
+        }
+        if !group.is_empty() {
+            lines.push(encode(&group));
+        }
+        // Blank rows under the text are the rest of the screen, not lines the program printed.
+        while lines.last().is_some_and(|l| l.flags & flags::EMPTY != 0) {
+            lines.pop();
+        }
+        for mut line in lines {
+            line.flags |= std::mem::take(&mut self.pending);
+            emit(line);
+        }
     }
 
     /// Export what the last bytes pushed into scrollback.

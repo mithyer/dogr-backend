@@ -8,10 +8,12 @@ mod buffer;
 pub mod extract;
 pub mod line;
 pub(crate) mod store;
+pub mod tap;
 
 pub use buffer::{History, Options};
 pub use extract::Extractor;
 pub use store::Store;
+pub use tap::{Start, Tap};
 
 /// Bits of [`Line::flags`] and [`Stored::flags`] (the `.idx` record flags).
 pub mod flags {

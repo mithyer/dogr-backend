@@ -127,3 +127,27 @@ fn every_row_of_a_long_history_reads_the_same_as_the_formatter() {
     assert_eq!(lines(&t, 0..3000), expected);
     assert!(t.read_row(rows).is_none(), "past the last row");
 }
+
+#[test]
+fn text_from_a_row_down_joins_wrapped_rows_and_trims_blank_ends() {
+    let mut t = Terminal::new(10, 3, 1 << 20);
+    t.write(b"one\r\ntwo\r\n0123456789abcdefghij\r\nthree\r\nfour");
+    // Scrollback holds one, two and the wrapped line's first row; the screen shows its tail, three and four.
+    assert_eq!(t.scrollback_rows(), 3);
+    assert_eq!(t.plain_text_from(1), "two\n0123456789abcdefghij\nthree\nfour");
+    assert_eq!(t.plain_text_from(2), "0123456789abcdefghij\nthree\nfour");
+    assert_eq!(t.plain_text_from(0), "one\ntwo\n0123456789abcdefghij\nthree\nfour");
+    assert_eq!(t.plain_text_from(t.scrollback_rows() + 2), "four");
+    assert_eq!(t.plain_text_from(t.scrollback_rows() + 3), "", "past the last row");
+}
+
+#[test]
+fn the_cursor_row_is_counted_in_screen_rows() {
+    let mut t = Terminal::new(10, 3, 1 << 20);
+    assert_eq!(t.cursor_screen_row(), 0);
+    t.write(b"a\r\nb");
+    assert_eq!(t.cursor_screen_row(), 1);
+    t.write(b"\r\nc\r\nd\r\ne");
+    assert_eq!(t.scrollback_rows(), 2);
+    assert_eq!(t.cursor_screen_row(), 2 + 2);
+}

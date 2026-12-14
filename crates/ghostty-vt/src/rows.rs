@@ -133,6 +133,7 @@ unsafe extern "C" {
 
 const OPT_RESIZE_PULL_SCROLLBACK: i32 = 41;
 const DATA_SCROLLBACK_ROWS: i32 = 15;
+const DATA_CURSOR_Y: i32 = 4;
 const POINT_SCREEN: i32 = 2;
 const CELL_CONTENT_TAG: i32 = 2;
 const CELL_WIDE: i32 = 3;
@@ -156,6 +157,13 @@ impl Terminal {
         let mut rows: usize = 0;
         unsafe { ffi::ghostty_terminal_get(self.raw, DATA_SCROLLBACK_ROWS, (&raw mut rows).cast()) };
         rows as u32
+    }
+
+    /// The row the cursor is on, counted in screen rows (so scrollback rows are included).
+    pub fn cursor_screen_row(&self) -> u32 {
+        let mut y: u16 = 0;
+        unsafe { ffi::ghostty_terminal_get(self.raw, DATA_CURSOR_Y, (&raw mut y).cast()) };
+        self.scrollback_rows() + u32::from(y)
     }
 
     /// When false, growing the screen never pulls rows back out of scrollback (default true). A soft-wrapped line
@@ -196,6 +204,21 @@ impl Terminal {
         let mut on = false;
         let have_row = unsafe { ffi::ghostty_grid_ref_row(&base, &mut bits) } == ffi::SUCCESS;
         Some(have_row && unsafe { ffi::ghostty_row_get(bits, ROW_WRAP, (&raw mut on).cast()) } == ffi::SUCCESS && on)
+    }
+
+    /// The text from `screen_row` down to the bottom of the screen, like [`Terminal::plain_text`] for part of it:
+    /// soft wraps joined, trailing blanks trimmed. A row that continues a wrapped line brings the whole line only
+    /// from that row on. Empty when there is no such row.
+    pub fn plain_text_from(&self, screen_row: u32) -> String {
+        let (cols, rows) = self.size();
+        let last = self.scrollback_rows() + u32::from(rows).saturating_sub(1);
+        if screen_row > last || cols == 0 {
+            return String::new();
+        }
+        let Some(selection) = self.select(POINT_SCREEN, (0, screen_row), (cols - 1, last)) else {
+            return String::new();
+        };
+        String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN, Some(&selection), false)).into_owned()
     }
 
     /// Every cell of the row at `screen_row` of the active screen, or `None` past the last row.

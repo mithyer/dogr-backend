@@ -154,3 +154,73 @@ fn a_resize_never_exports_a_line_twice() {
     assert_eq!(seen.len(), marks.len(), "{marks:?}");
     assert!(rig.marks().is_empty(), "{:?}", rig.marks());
 }
+
+/// The lines a terminal exports for `bytes` fed in `slice`-byte pieces, then finished.
+fn exported(cols: u16, rows: u16, bytes: &[u8]) -> Vec<String> {
+    let mut rig = Rig::new(cols, rows, 1 << 20);
+    rig.feed(bytes, 16);
+    rig.finish();
+    rig.texts().iter().map(|t| t.to_string()).collect()
+}
+
+impl Rig {
+    /// End the terminal: export what is still on the screen.
+    fn finish(&mut self) {
+        let lines = &mut self.lines;
+        self.extractor.finish(&mut self.screen, &mut |l| lines.push(l));
+    }
+}
+
+#[test]
+fn finishing_exports_what_is_still_on_the_screen_once() {
+    let mut rig = Rig::new(10, 4, 1 << 20);
+    rig.feed(b"a\r\nb\r\nc", 512);
+    assert!(rig.lines.is_empty());
+    rig.finish();
+    assert_eq!(rig.texts(), ["a", "b", "c"], "blank rows under the text are not lines");
+    rig.finish();
+    assert_eq!(rig.texts(), ["a", "b", "c"], "a second finish adds nothing");
+}
+
+#[test]
+fn a_restored_snapshot_resumes_without_losing_or_repeating_a_line() {
+    let mut output = Vec::new();
+    for i in 0..30 {
+        let long = if i % 7 == 3 { "w".repeat(25) } else { String::new() };
+        output.extend(format!("n{i} {long}\r\n").bytes());
+    }
+    let whole = exported(10, 4, &output);
+    assert!(whole.len() >= 30);
+    for cut in (0..output.len()).step_by(5) {
+        let mut before = Rig::new(10, 4, 1 << 20);
+        before.feed(&output[..cut], 16);
+        let snapshot = before.screen.snapshot().expect("snapshot");
+        let mut screen = Terminal::restore(&snapshot, 1 << 20).expect("restore");
+        let extractor = Extractor::resume(&mut screen).expect("resume");
+        let mut after = Rig { screen, extractor, lines: Vec::new() };
+        after.feed(&output[cut..], 16);
+        after.finish();
+        let mut joined: Vec<String> = before.texts().iter().map(|t| t.to_string()).collect();
+        joined.extend(after.texts().iter().map(|t| t.to_string()));
+        assert_eq!(joined, whole, "cut at byte {cut}");
+    }
+}
+
+#[test]
+fn a_mark_at_the_cursor_exports_nothing_that_was_already_painted() {
+    let mut screen = Terminal::new(10, 4, 1 << 20);
+    screen.write(b"old 1\r\nold 2\r\nold 3\r\nold 4\r\nold 5\r\n");
+    let extractor = Extractor::at_cursor(&mut screen).expect("mark");
+    let mut rig = Rig { screen, extractor, lines: Vec::new() };
+    rig.feed(b"new 1\r\nnew 2\r\nnew 3\r\nnew 4\r\n", 8);
+    rig.finish();
+    assert_eq!(rig.texts(), ["new 1", "new 2", "new 3", "new 4"]);
+}
+
+#[test]
+fn a_noted_gap_flags_the_next_line_only() {
+    let mut rig = Rig::new(10, 3, 1 << 20);
+    rig.extractor.mark_gap();
+    rig.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n", 512);
+    assert_eq!(rig.marks(), [(0, flags::GAP_BEFORE)]);
+}

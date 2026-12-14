@@ -9,23 +9,35 @@ pub(super) fn version_of(path: &std::path::Path) -> Option<String> {
     (out.status.success() && v.starts_with("dgrn ")).then_some(v)
 }
 
-/// A release name for `--version`: `0.1.4` (it goes into a URL).
+/// A release name for `--version`: `0.1.4`, or `0.1.23-d5` with a build number (it goes into a URL, so
+/// nothing else is let through).
+/// TEST:cli/tests.rs[a_release_to_ask_for_is_three_numbers_and_maybe_a_build]
 pub(super) fn release_version(s: &str) -> Result<String, String> {
-    let parts: Vec<&str> = s.split('.').collect();
-    let number = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-    if parts.len() == 3 && parts.iter().all(number) {
+    let number = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let (numbers, build) = s.split_once('-').map_or((s, None), |(n, b)| (n, Some(b)));
+    let parts: Vec<&str> = numbers.split('.').collect();
+    let build_ok = build.is_none_or(|b| b.strip_prefix('d').is_some_and(number));
+    if parts.len() == 3 && parts.iter().all(|p| number(p)) && build_ok {
         Ok(s.into())
     } else {
-        Err(format!("expected a release like 0.1.4, got {s:?}"))
+        Err(format!("expected a release like 0.1.4 or 0.1.23-d5, got {s:?}"))
     }
 }
 
 /// `dgrn 0.1.9` is older than `dgrn 0.2.0`; anything unparsed is not older.
+/// A build number (`d5` in `0.1.23-d5`; none counts as 0) comes first, because it only goes up even when
+/// the release number in front of it changes: `dgrn 0.1.23-d5` is older than `dgrn 0.1.24-d6`.
+/// TEST:cli/tests.rs[older_compares_versions_as_numbers, builds_of_one_release_are_ordered_by_their_build_number]
 pub(super) fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Option<Vec<u64>> {
-        v.strip_prefix("dgrn ")?.split(['.', '-']).take(3).map(|p| p.parse().ok()).collect()
+    let rank = |v: &str| -> Option<(u64, Vec<u64>)> {
+        let v = v.strip_prefix("dgrn ")?;
+        let (numbers, suffix) = v.split_once('-').unwrap_or((v, ""));
+        let parts = numbers.split('.').take(3).map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
+        // Something after the dash that is not `d<number>` (like `rc1`) is no build number.
+        let build = suffix.strip_prefix('d').and_then(|n| n.parse().ok()).unwrap_or(0);
+        Some((build, parts))
     };
-    matches!((parts(a), parts(b)), (Some(a), Some(b)) if a < b)
+    matches!((rank(a), rank(b)), (Some(a), Some(b)) if a < b)
 }
 
 /// The installed binary can be current while a core started before it was

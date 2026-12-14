@@ -635,11 +635,11 @@ Swap this dgrn for another build and restart (terminals keep running)
 Usage: dgrn update [OPTIONS]
 
 Options:
-      --from <FILE>      A dogr-backend binary to use (default: download the latest release)
-      --json             JSON output even in a terminal
-      --version <X.Y.Z>  At least this release (`0.1.4`): nothing changes when this dgrn is already that or newer
-      --force            Allow an older version (saved state only moves forward), or a release of another protocol generation
-  -h, --help             Print help
+      --from <FILE>        A dogr-backend binary to use (default: download the latest release)
+      --json               JSON output even in a terminal
+      --version <VERSION>  At least this release (`0.1.4`, or `0.1.23-d5` with its build number): nothing changes when this dgrn is already that or newer
+      --force              Allow an older version (saved state only moves forward), or a release of another protocol generation
+  -h, --help               Print help
 ```
 
 ## dgrn wait

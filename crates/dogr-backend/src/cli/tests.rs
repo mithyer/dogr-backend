@@ -213,6 +213,33 @@ fn older_compares_versions_as_numbers() {
     );
 }
 
+// TEST for `older` and `release_version` in cli/update.rs: update both when the version format changes.
+#[test]
+fn builds_of_one_release_are_ordered_by_their_build_number() {
+    // The build number only goes up, even when the release number in front of it changes,
+    // and is compared as a number (d10 is after d9).
+    assert!(older("dgrn 0.1.23-d5", "dgrn 0.1.23-d6") && older("dgrn 0.1.23-d9", "dgrn 0.1.23-d10"));
+    assert!(older("dgrn 0.1.23-d5", "dgrn 0.1.24-d6"));
+    assert!(!older("dgrn 0.1.23-d6", "dgrn 0.1.23-d6") && !older("dgrn 0.1.24-d6", "dgrn 0.1.23-d5"));
+    // A build from before the scheme (no suffix) is older than any numbered build of the same release.
+    assert!(older("dgrn 0.1.23", "dgrn 0.1.23-d1") && !older("dgrn 0.1.23-d1", "dgrn 0.1.23"));
+    // Anything else after the dash is not a build number: the three numbers decide, as before.
+    assert!(older("dgrn 0.1.9-rc1", "dgrn 0.2.0") && !older("dgrn 0.2.0-dx", "dgrn 0.2.0"));
+}
+
+#[test]
+fn a_release_to_ask_for_is_three_numbers_and_maybe_a_build() {
+    for good in ["0.1.4", "0.1.23-d5", "10.20.30-d1000"] {
+        assert_eq!(release_version(good).as_deref(), Ok(good));
+    }
+    // It goes into a URL, so anything else (paths, a v, an empty or non-numeric build) is refused.
+    for bad in
+        ["", "0.1", "v0.1.4", "0.1.4-d", "0.1.4-dx", "0.1.4-5", "0.1.4-d5-d6", "0.1.4.d5", "0.1.4+d5", "../0.1.4"]
+    {
+        assert!(release_version(bad).is_err(), "{bad:?} should be refused");
+    }
+}
+
 #[test]
 fn labels_need_a_key() {
     assert!(Cli::try_parse_from(["dgrn", "label", "t1", "nokey"]).is_err());

@@ -114,9 +114,9 @@ enum Cmd {
         /// A dogr-backend binary to use (default: download the latest release).
         #[arg(long, value_name = "FILE", conflicts_with = "version")]
         from: Option<std::path::PathBuf>,
-        /// At least this release (`0.1.4`): nothing changes when this dgrn is
-        /// already that or newer.
-        #[arg(long, value_name = "X.Y.Z", value_parser = release_version)]
+        /// At least this release (`0.1.4`, or `0.1.23-d5` with its build number):
+        /// nothing changes when this dgrn is already that or newer.
+        #[arg(long, value_name = "VERSION", value_parser = release_version)]
         version: Option<String>,
         /// Allow an older version (saved state only moves forward), or a
         /// release of another protocol generation.

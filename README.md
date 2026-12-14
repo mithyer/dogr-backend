@@ -5,6 +5,11 @@ Agents can start other agents, send them work, and hear back; you can attach to 
 
 Core draws nothing. Use it from your shell, an agent, or your own app.
 
+This is `mithyer/dogr-backend`, a fork of [herdrdev/herdr-core](https://github.com/herdrdev/herdr-core) built for the `dogr-desktop` app.
+It is renamed throughout (`dgrn` for `hc`, `DGRN_*` for `HC_*`), so it runs on the same machine as an installed `herdr-core` without touching it.
+Upstream changes come in through `scripts/rebrand.py`; [AGENTS.md](AGENTS.md) has the steps.
+Versions read `<herdr-core version>-d<build>`, such as `0.1.23-d5`. The part before `-d` is the upstream release the build is based on. The build number only goes up and never restarts from 1 when that part changes.
+
 ## Install
 
 This fork has no release service yet. Build and install it from source:
@@ -163,6 +168,7 @@ Use `dgrn connect` to carry the protocol over stdin and stdout, including throug
 - [Templates](docs/templates.md): reusable agent roles.
 - [Security](docs/security.md): access, state, and updates.
 - [API](schema/README.md): build a client.
+- [dogr-backend design](docs/dogr-backend/README.md): a proposal, not built yet. Disk-backed history, paged reads and search for `dogr-desktop`, with the migration plan.
 
 For a quick lookup, run `dgrn --help` or a command's help, such as `dgrn run --help`.
 For agents, use `dgrn --skill`.

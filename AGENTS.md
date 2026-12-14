@@ -11,8 +11,9 @@ Read the code. This file only holds what reading won't tell you: the rules,
 the traps, and the handful of decisions that look arbitrary until you know
 why.
 
-Can (`ogulcancelik`) maintains it. The code is authoritative; ask the
-maintainer about conflicting requirements.
+`mithyer` maintains this fork; Can (`ogulcancelik`) maintains upstream
+herdr-core. The code is authoritative; ask the maintainer about conflicting
+requirements.
 
 This is the `mithyer/dogr-backend` fork of
 [herdrdev/herdr-core](https://github.com/herdrdev/herdr-core) (binary `herdr-core`,
@@ -23,9 +24,22 @@ launchd names are `dogr-backend` / `dgrn`. Never add an `HC_*` variable or a
 cloud (ALPN, invite and header names, `*.herdr.dev` hosts) keeps its old names
 on purpose. `dgrn update` has no default release service (`DGRN_RELEASES_URL`);
 the upstream one would install herdr-core over this program.
-To take upstream changes, do not `git merge upstream/master`: follow the
-"Upstream sync" recipe in `docs/dogr-backend/rollout.md`. `scripts/rebrand.py`
-only renames; every other decision is a normal commit on master.
+To take upstream changes, do not `git merge upstream/master`: follow
+"Taking upstream changes" below. `scripts/rebrand.py` only renames; every other
+decision is a normal commit on master.
+
+Versions are `<herdr-core version>-d<build>`, such as `0.1.23-d5`. The part
+before `-d` is the upstream release this tree is based on. The build number is
+ours: it only goes up and never restarts when that part changes
+(`0.1.23-d5`, then `0.1.24-d6`), so `d<n>` alone orders builds: `older()` in
+`crates/dogr-backend/src/cli/update.rs` compares it first, and a build without
+one counts as 0. Release with `just release-prepare 0.1.23-d5` (no `v`).
+When an upstream sync conflicts on `version` in `crates/dogr-backend/Cargo.toml`,
+keep the new prefix and the next build number. Two things still assume the old
+form and have not been checked: the `publish` job in
+`.github/workflows/release.yml` runs only for upstream's maintainer account, and
+macOS gets the version as `CFBundleVersion` (`distribution/macos-Info.plist`),
+which Apple documents as digits and dots only.
 
 `dgrn --skill` prints the manual in `crates/dogr-backend/src/SKILL.md`. The
 installable skill is the short stub in `skills/dogr-backend/SKILL.md`: it says
@@ -82,11 +96,69 @@ layout or a workspace to return to, it does not belong here.
   `just lint` is fmt, clippy, and clippy for Windows from Linux. `just check`
   is lint plus the whole suite. Run it before proposing a commit.
 
+## Taking upstream changes
+
+The rename touches about 170 files, so a plain `git merge upstream/master`
+would conflict on every hunk near a renamed string. Instead a local branch
+`rebrand` holds only the mechanical output of `scripts/rebrand.py` for
+successive upstream commits, and `master` merges that branch. The merge base is
+then the previous rebranded upstream tree, so only genuine upstream changes show
+up, already renamed. The remote `upstream` is `herdrdev/herdr-core`. Last
+upstream commit in master: `2df14d7` (update this after every sync). The script
+lives only on `master`, so each block starts by copying the current one out;
+never reuse an old copy.
+
+Once, when upstream first moves past `2df14d7`:
+
+```sh
+git show master:scripts/rebrand.py > /tmp/rebrand.py
+git fetch upstream
+git switch -c rebrand 2df14d7
+python3 /tmp/rebrand.py && cargo fmt --all && git add -u && git commit -m "chore(rebrand): upstream 2df14d7"
+git switch master && git merge -s ours rebrand -m "chore(rebrand): record rebranded upstream 2df14d7 as merge base"
+```
+
+Every sync:
+
+```sh
+git show master:scripts/rebrand.py > /tmp/rebrand.py
+git fetch upstream
+git switch rebrand
+git read-tree -u --reset upstream/master   # working tree = pristine upstream
+python3 /tmp/rebrand.py && cargo fmt --all && git add -u && git commit -m "chore(rebrand): upstream <short sha>"
+git switch master && git merge rebrand
+```
+
+`git add -u` is enough: `read-tree` and the script's `git mv` already staged
+every add, delete and move, and the script edits only tracked files, so stray
+untracked files never reach `rebrand`. After the merge, regenerate the schema
+(`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`) and the command
+docs (`sh scripts/docs.sh --write`), then run `just check`.
+
+- The script renames the crate, skill and schema paths and the names inside
+  files (`herdr-core` to `dogr-backend`, `hc` to `dgrn`, `HC_*` to `DGRN_*`).
+  It skips `CHANGELOG.md`, `schema/released.openrpc.json` and `vendor/`, and
+  keeps upstream's own links, the wire names and `dogr-hc`. Its tests are
+  `crates/dogr-backend/tests/rebrand.rs`; a new rule goes in the script and
+  there, and shows up in the next sync as ordinary changes to review.
+- `python3 scripts/rebrand.py --filter` rewrites a patch (`git format-patch`
+  output) from stdin to stdout. Use it to bring a change made for upstream, on a
+  branch cut from `upstream/master`, into master.
+- If the script stops with `... is left over from an earlier checkout`, the
+  folder holds only untracked files that the switch could not remove (on macOS
+  usually `.DS_Store`). Delete that folder and run again: going on would rewrite
+  the old folder in place.
+- Hand decisions (no default release service, identifier-only macOS signature,
+  the coexistence test) go into normal commits on `master`, never into
+  `rebrand`. A conflict left after the merge means upstream changed a line this
+  fork also changed by hand.
+- If `Cargo.lock` conflicts, resolve it, then let cargo refresh it.
+
 ## Contributing
 
-Work on a branch and open a pull request to `master`. CI must pass and Can
-approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only Can releases (a `v*` tag).
+Work on a branch and open a pull request to `master`. CI must pass and the
+maintainer approves; merges are squashed. Commit messages: lowercase conventional
+commits, single line, no AI co-author lines. Only the maintainer releases (a `v*` tag).
 CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
 (`### New` / `### Fixed`), written at release time from the commits since the
 last tag; `just release-prepare` refuses without it. One line per change, in

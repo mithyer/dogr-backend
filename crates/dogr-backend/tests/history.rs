@@ -95,3 +95,55 @@ fn a_zero_disk_limit_stores_no_history() {
     assert!(numbers(&text).len() < 3000, "only the screen's memory is left to read: {} lines", numbers(&text).len());
     assert!(!s.root.join("state/dogr-backend/test/history").join(&t).exists());
 }
+
+/// The checkpoint in a terminal's history folder, if there is one.
+fn checkpoint(folder: &std::path::Path) -> Option<dogr_backend::history::ckpt::Ckpt> {
+    dogr_backend::history::ckpt::read(folder).unwrap()
+}
+
+// TEST target for history/tap.rs (epoch, quiet, finish), runtime/histories.rs (`flush_quiet_histories`)
+#[test]
+fn a_paused_terminal_gets_a_checkpoint_and_a_finished_one_has_none() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", &script(&s, "echo hello; w go")]);
+    let folder = s.root.join("state/dogr-backend/test/history").join(&t);
+    // The first checkpoint is taken when the terminal starts: the empty screen, before any output.
+    wait_until("the first checkpoint", || checkpoint(&folder).is_some());
+    wait_until("the output", || text(&s, &t).contains("hello"));
+    let printed = std::time::Instant::now();
+    // The output pauses: a checkpoint of the screen as it is follows after the quiet time, not at once.
+    wait_until_for("the checkpoint of the pause", std::time::Duration::from_secs(8), || {
+        checkpoint(&folder).is_some_and(|c| c.holder_raw_offset > 0)
+    });
+    let waited = printed.elapsed();
+    assert!(waited >= std::time::Duration::from_millis(1500), "taken after only {waited:?}");
+    assert_eq!(checkpoint(&folder).unwrap().holder_raw_offset, "hello\r\n".len() as u64);
+    // The program ends: nothing is left to rebuild, and what it printed is still read.
+    touch(&s, "go");
+    wait_until("finished", || get(&s, &t)["state"] == "finished");
+    wait_until("the checkpoint to go", || checkpoint(&folder).is_none());
+    assert!(text(&s, &t).contains("hello"));
+}
+
+// TEST target for runtime/holders.rs (adoption keeps `raw_offset`; `adopt().nudge()` takes no checkpoint)
+#[test]
+fn a_restart_counts_the_holders_output_on_and_takes_no_checkpoint_of_its_own() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", &script(&s, "echo hello; w go; echo again; w stop")]);
+    let folder = s.root.join("state/dogr-backend/test/history").join(&t);
+    wait_until_for("the checkpoint of the pause", std::time::Duration::from_secs(8), || {
+        checkpoint(&folder).is_some_and(|c| c.holder_raw_offset > 0)
+    });
+    let before = std::fs::read(folder.join("ckpt")).unwrap();
+    s.json(&["server", "restart"]);
+    // Adopting the terminal (and its resize nudge) writes nothing; give a checkpoint time to appear if one would.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(std::fs::read(folder.join("ckpt")).unwrap(), before);
+    // New output continues the holder's count, so the next checkpoint says exactly where the screen stands.
+    touch(&s, "go");
+    wait_until_for("the checkpoint after the restart", std::time::Duration::from_secs(8), || {
+        checkpoint(&folder).is_some_and(|c| c.holder_raw_offset > "hello\r\n".len() as u64)
+    });
+    assert_eq!(checkpoint(&folder).unwrap().holder_raw_offset, "hello\r\nagain\r\n".len() as u64);
+    touch(&s, "stop");
+}

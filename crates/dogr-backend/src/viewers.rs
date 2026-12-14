@@ -210,6 +210,7 @@ impl Core {
             let fed = relay.feed_to_ground(screen, bytes, recovery_formats);
             if let Some(tap) = taps.get_mut(&id) {
                 tap.run(screen, bytes);
+                tap.output_done(relay.held_len(), screen, bytes.len());
             }
             fed
         } else if let Some(tap) = taps.get_mut(&id) {
@@ -475,10 +476,14 @@ impl Core {
         let old_cell = screen.cell_size();
         viewers[leader].display.apply(screen);
         let cell_changed = old_cell != screen.cell_size();
-        if resized {
-            screen.resize(cols, rows);
-        }
         let relay = st.relays.entry(id).or_default();
+        if resized {
+            // The history takes the checkpoint a resize owes (or keeps the old-size primary screen it will need).
+            match st.taps.get_mut(&id) {
+                Some(tap) => tap.resize(relay.held_len(), screen, cols, rows),
+                None => screen.resize(cols, rows),
+            }
+        }
         let negotiated = viewers[leader].size_control;
         let report_geometry = negotiated && (resized || cell_changed || relay.geometry_owed);
         if !negotiated {

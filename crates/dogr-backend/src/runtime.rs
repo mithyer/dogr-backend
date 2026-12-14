@@ -408,8 +408,11 @@ impl Core {
         }
         // The last point where the screen is in memory: what is still on it goes to the history. With no screen
         // (a terminal not adopted after a restart) or on a second call, there is nothing to store.
-        if let (Some(tap), Some(screen)) = (st.taps.get_mut(&id), st.screens.get_mut(&id)) {
-            tap.finish(screen);
+        match (st.taps.get_mut(&id), st.screens.get_mut(&id)) {
+            (Some(tap), Some(screen)) => tap.finish(screen),
+            // No tap (a terminal not adopted after a restart): a checkpoint an older run left describes a screen
+            // that is gone.
+            _ => crate::history::ckpt::remove(&self.history_dir(id)),
         }
         st.taps.remove(&id);
         // Nothing writes to a finished terminal's history any more: let go of it so its writer thread ends (dropping

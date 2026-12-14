@@ -58,7 +58,7 @@ impl Terminal {
 
     /// Like [`Terminal::checkpoint_primary`], for a terminal whose primary screen is hidden behind the alternate one.
     /// The formatter only sees the active screen, so this works on a copy: one snapshot and restore of the whole
-    /// terminal. Take it once when the alternate screen begins (the primary screen does not change while it is
+    /// terminal. Take it once per alternate-screen session (the primary screen does not change while it is
     /// active) and keep the bytes.
     ///
     /// * `pending_rows` - as for `checkpoint_primary`, counted on the primary screen.

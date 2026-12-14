@@ -240,11 +240,6 @@ impl Tap {
         }
     }
 
-    /// The terminal ended or starts over: forget the checkpoint, stored or waiting.
-    pub fn reset_checkpoint(&mut self) {
-        self.history.reset_checkpoint();
-    }
-
     /// Build a checkpoint of the screen and hand it to the history, or do nothing when the screen cannot be
     /// rebuilt right now (no checkpoint is better than a wrong one; the older one stays).
     ///
@@ -318,14 +313,17 @@ impl Tap {
         }
     }
 
-    /// The terminal ended: export the lines still on its screen and hand everything to the writer.
+    /// The terminal ended: export the lines still on its screen and hand everything to the writer. Its checkpoint,
+    /// stored or waiting, goes: a finished terminal has no screen to rebuild, and its lines are all stored.
     ///
     /// * `screen` - the terminal's last screen.
+    // TEST: history/tap/tests.rs[finishing_removes_the_checkpoint]
     pub fn finish(&mut self, screen: &mut Screen) {
         let history = &self.history;
         self.extractor.finish(screen, &mut |line| {
             history.push(line);
         });
+        self.history.reset_checkpoint();
         self.history.flush(true);
     }
 }

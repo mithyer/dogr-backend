@@ -451,3 +451,21 @@ fn the_epoch_checkpoint_is_the_empty_screen_and_comes_before_the_first_line() {
     tap.finish(&mut screen);
     assert!(texts(&tap).len() >= 10);
 }
+
+#[test]
+fn finishing_removes_the_checkpoint() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(20, 5, 1 << 20);
+    let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+    let mut relay = Relay::default();
+    let fed = feed_lines(&mut tap, &mut relay, &mut screen, 10);
+    tap.quiet(relay.held_len(), &screen);
+    wait_for(&dir, fed as u64);
+    tap.finish(&mut screen);
+    // The writer removes the file on its next pass.
+    let end = Instant::now() + Duration::from_secs(5);
+    while ckpt::read(&dir.0).unwrap().is_some() {
+        assert!(Instant::now() < end, "the checkpoint stayed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

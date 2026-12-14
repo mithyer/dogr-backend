@@ -16,9 +16,12 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// writer as it writes; this one only has to stop the sum from growing for long.
 const TRIM: Duration = Duration::from_secs(15);
 
-/// How long a terminal's output must pause before its buffered lines are written and fsynced, and how often that is
-/// looked at. A core that dies loses at most the lines of the last `QUIET` of a busy terminal.
+/// How long a terminal's output must pause before its buffered lines are written and fsynced, and before a
+/// checkpoint of its screen is taken. A core that dies loses at most the lines of the last `QUIET` of a busy terminal.
 const QUIET: Duration = Duration::from_secs(2);
+
+/// How often that is looked at: a pause is noticed within this long after `QUIET`.
+const QUIET_CHECK: Duration = Duration::from_millis(500);
 
 impl Core {
     /// `<state>/history/<address>`: the folder of terminal `id`'s history, which is gone with the terminal.
@@ -74,7 +77,9 @@ impl Core {
         let Some(history) = self.history(st, id, true) else { return };
         let Some(screen) = st.screens.get_mut(&id) else { return };
         match Tap::new(history, screen, start, gap) {
-            Ok(tap) => {
+            Ok(mut tap) => {
+                // A new program's history starts here: its first checkpoint is on disk before its first line.
+                tap.epoch(screen);
                 st.taps.insert(id, tap);
             }
             Err(e) => {
@@ -156,13 +161,26 @@ impl Core {
     }
 
     /// Run for the life of the core: write the lines of every terminal whose output paused, so a quiet terminal's
-    /// last lines are on disk. Only hands the lines to the writer threads; it never waits for the disk.
+    /// last lines are on disk, and take the checkpoint such a pause owes. Only hands them to the writer threads; it
+    /// never waits for the disk.
     // TEST: history/tests.rs[idle_lines_are_flushed_by_the_quiet_check_only]
+    // TEST: tests/history.rs[a_paused_terminal_gets_a_checkpoint]
     pub(crate) async fn flush_quiet_histories(self: Arc<Self>) {
-        let mut tick = tokio::time::interval(QUIET);
+        let mut tick = tokio::time::interval(QUIET_CHECK);
         loop {
             tick.tick().await;
-            let histories: Vec<Arc<History>> = self.lock().histories.values().cloned().collect();
+            let histories: Vec<Arc<History>> = {
+                let mut guard = self.lock();
+                let State { taps, screens, relays, last_output, histories, .. } = &mut *guard;
+                for (id, tap) in taps.iter_mut() {
+                    // A terminal that never printed counts as paused: its epoch checkpoint is already taken.
+                    let paused = last_output.get(id).is_none_or(|t| t.elapsed() >= QUIET);
+                    if let (true, Some(screen)) = (paused, screens.get(id)) {
+                        tap.quiet(relays.get(id).map_or(0, crate::relay::Relay::held_len), screen);
+                    }
+                }
+                histories.values().cloned().collect()
+            };
             for history in histories {
                 history.flush_if_quiet(QUIET);
             }

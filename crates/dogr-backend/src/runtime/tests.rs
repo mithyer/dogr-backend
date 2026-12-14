@@ -682,3 +682,26 @@ async fn a_finished_terminal_closes_its_history_so_its_writer_thread_ends() {
     remove_root(&root);
     assert!(!kept, "a finished terminal must not keep an idle writer thread");
 }
+
+// TEST target for runtime.rs[record_finish] (a terminal with no screen, not adopted after a restart, drops the
+// checkpoint an older run left)
+#[tokio::test]
+async fn a_terminal_that_ends_without_a_screen_drops_the_checkpoint_an_older_run_left() {
+    let (core, root) = test_core();
+    let left = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, now_ms())
+            .unwrap();
+        let file = core.history_dir(id).join(crate::history::ckpt::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"left by the last run").unwrap();
+        assert!(!st.taps.contains_key(&id));
+        core.record_finish(&mut st, id, Exit { code: Some(0), signal: None }, "exited");
+        file.exists()
+    };
+    drop(core);
+    remove_root(&root);
+    assert!(!left, "a checkpoint of a screen that is gone must not stay");
+}

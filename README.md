@@ -12,7 +12,7 @@ Versions read `<herdr-core version>-d<build>`, such as `0.1.23-d5`. The part bef
 
 ## Install
 
-This fork has no release service yet. Build and install it from source:
+Build and install it from source:
 
 ```sh
 just install
@@ -21,7 +21,13 @@ just install
 That puts `dogr-backend` in `~/.local/bin`, with a `dgrn` link beside it, and restarts the core. Running terminals keep running.
 `dogr-backend` shares nothing with an installed `herdr-core` (`hc`): its own `DGRN_*` variables, `dogr-backend` state and config folders, socket and service names let both run on one machine.
 
-With `DGRN_RELEASES_URL` pointing at a release service, `dgrn update` updates. Running terminals keep running.
+Releases are GitHub releases of this repository, `https://github.com/mithyer/dogr-backend/releases`. `dgrn update`
+updates from them, and running terminals keep running. Set `DGRN_RELEASES_URL` to another releases page to use that
+one instead. The installers are release files too:
+
+```sh
+curl -fsSL https://github.com/mithyer/dogr-backend/releases/latest/download/install.sh | sh
+```
 When a command or app starts a stopped core, Linux and macOS load exports from
 your non-interactive login shell, including macOS `.zprofile` settings. Login
 PATH takes precedence. Directories available only in the calling shell are

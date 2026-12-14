@@ -1,7 +1,10 @@
-//! Released builds on the service named by DGRN_RELEASES_URL (there is no default): the list (`core/latest.json`, or
-//! `core/<version>/manifest.json` for one version) and its checked
-//! downloads. curl, sha256sum/shasum (Windows: its own crypto) and tar do
-//! the work: no HTTP or crypto code in dgrn for something run this rarely.
+//! Released builds on the service named by DGRN_RELEASES_URL, or this repository's releases page when it is not set
+//! ([`DEFAULT_URL`]). The service is laid out like a GitHub repository's releases page
+//! (`https://github.com/<owner>/<repo>/releases`): the list is `latest/download/manifest.json`, or
+//! `download/v<version>/manifest.json` for one version, and the archives it names sit beside it. curl,
+//! sha256sum/shasum (Windows: its own crypto) and tar do the work: no HTTP or crypto code in dgrn for something run
+//! this rarely.
+// TEST:tests/distribution.rs, tests/update.rs, tests/machines.rs (their fake release sites use this layout).
 
 use crate::rpc::RpcError;
 use serde::Deserialize;
@@ -22,17 +25,17 @@ pub struct Target {
     pub sha256: String,
 }
 
-/// The release service's base URL from DGRN_RELEASES_URL. There is no default on purpose: the upstream
-/// service (releases.herdr.dev) ships herdr-core, which would replace this program, and the fork has no
-/// release host of its own yet.
-fn base() -> Result<String, RpcError> {
+/// The release service used when DGRN_RELEASES_URL is not set (or empty): this repository's releases page. Never
+/// the upstream service (releases.herdr.dev): it ships herdr-core, which would replace this program.
+/// distribution/install.sh and distribution/install.ps1 repeat it, since they run before dgrn exists.
+// TEST:tests/distribution.rs[without_a_release_service_set_dgrn_and_both_installers_use_this_repositorys_releases]
+pub const DEFAULT_URL: &str = "https://github.com/mithyer/dogr-backend/releases";
+
+/// The release service's base URL, without a trailing slash: DGRN_RELEASES_URL, else [`DEFAULT_URL`].
+fn base() -> String {
     match std::env::var("DGRN_RELEASES_URL") {
-        Ok(url) if !url.trim().is_empty() => Ok(url.trim().trim_end_matches('/').into()),
-        _ => Err(RpcError::new(
-            "unavailable",
-            "no release service is set for dgrn",
-            "set DGRN_RELEASES_URL to one, or install a local build with `just install`",
-        )),
+        Ok(url) if !url.trim().is_empty() => url.trim().trim_end_matches('/').into(),
+        _ => DEFAULT_URL.into(),
     }
 }
 
@@ -57,8 +60,9 @@ fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
 /// The latest release's list, or one version's.
 pub fn manifest(version: Option<&str>, scratch: &Path) -> Result<Manifest, RpcError> {
     let url = match version {
-        Some(v) => format!("{}/core/{v}/manifest.json", base()?),
-        None => format!("{}/core/latest.json", base()?),
+        // The tag is `v<version>` (release.yml); GitHub's `latest` is the newest published, non-draft release.
+        Some(v) => format!("{}/download/v{v}/manifest.json", base()),
+        None => format!("{}/latest/download/manifest.json", base()),
     };
     let file = scratch.join("manifest.json");
     curl(&url, &file)?;

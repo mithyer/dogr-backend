@@ -1,13 +1,14 @@
 # Installs dogr-backend (dgrn) on Windows, or updates it:
 #
-#   $env:DGRN_RELEASES_URL="<release service>"; .\install.ps1
+#   .\install.ps1
 #
 # Into %LOCALAPPDATA%\Programs\dogr-backend (dogr-backend.exe, Microsoft's
 # ConPTY beside it), added to your PATH, with dgrn.exe linked to it only if no
 # `dgrn` exists. A dgrn that is already there is swapped the planned way (dgrn
 # update --from): running terminals keep running. No admin needed.
-# DGRN_VERSION=0.2.0 picks a version; DGRN_RELEASES_URL points elsewhere
-# (tests); DGRN_INSTALL_DIR installs elsewhere.
+# DGRN_VERSION=0.2.0 picks a version; DGRN_RELEASES_URL points at another release
+# service than this repository's releases page (keep the default in step with DEFAULT_URL in
+# crates/dogr-backend/src/releases.rs); DGRN_INSTALL_DIR installs elsewhere.
 #
 # `-File install.ps1 <release zip> [session]` installs from a zip already
 # here, checked by whoever put it here, and removes both files after
@@ -23,8 +24,7 @@ $ProgressPreference = "SilentlyContinue"
 # throw, not exit: under `irm | iex`, exit would close the person's window.
 function Fail($why) { throw "dgrn: $why" }
 
-if (-not $env:DGRN_RELEASES_URL) { Fail "set DGRN_RELEASES_URL to the release service" }
-$releases = $env:DGRN_RELEASES_URL.TrimEnd("/")
+$releases = if ($env:DGRN_RELEASES_URL) { $env:DGRN_RELEASES_URL.TrimEnd("/") } else { "https://github.com/mithyer/dogr-backend/releases" }
 $dir = if ($env:DGRN_INSTALL_DIR) { $env:DGRN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\dogr-backend" }
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }
@@ -41,7 +41,8 @@ try {
   if ($zip) {
     Copy-Item $zip "$tmp\dgrn.zip"
   } else {
-    $manifest = if ($env:DGRN_VERSION) { "$releases/core/$($env:DGRN_VERSION)/manifest.json" } else { "$releases/core/latest.json" }
+    # Keep this layout in step with crates/dogr-backend/src/releases.rs.
+    $manifest = if ($env:DGRN_VERSION) { "$releases/download/v$($env:DGRN_VERSION)/manifest.json" } else { "$releases/latest/download/manifest.json" }
     curl.exe -fsSL $manifest -o "$tmp\manifest.json"
     if ($LASTEXITCODE) { Fail "cannot reach $manifest" }
     $m = Get-Content -Raw "$tmp\manifest.json" | ConvertFrom-Json

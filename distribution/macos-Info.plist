@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key><string>dogr-backend</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
-    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@BUILD@</string>
     <key>CFBundleShortVersionString</key><string>@VERSION@</string>
     <key>NSLocalNetworkUsageDescription</key><string>Programs running in Herdr terminals can connect to devices and services on your local network.</string>
     <key>NSAppleEventsUsageDescription</key><string>Programs running in Herdr terminals can control other apps at your request.</string>

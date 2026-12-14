@@ -9,4 +9,7 @@ version=${version#dgrn }
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/dogr-backend"
 chmod 755 "$app/Contents/MacOS/dogr-backend"
-sed "s/@VERSION@/$version/g" "$root/distribution/macos-Info.plist" > "$app/Contents/Info.plist"
+# CFBundleVersion takes digits and periods only (Apple): a fork build `0.1.23-d5` is `0.1.23.5` there. Keep in step
+# with crates/dogr-backend/build.rs, which does the same for the copy inside the executable.
+build=$(printf '%s' "$version" | sed 's/-d/./')
+sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/$build/g" "$root/distribution/macos-Info.plist" > "$app/Contents/Info.plist"

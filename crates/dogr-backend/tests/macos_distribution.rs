@@ -62,6 +62,26 @@ fn script(s: &Scratch, name: &str, args: impl IntoIterator<Item = impl AsRef<OsS
     cmd
 }
 
+/// Apple documents `CFBundleVersion` as digits and periods only, so a fork build such as `0.1.23-d5` is `0.1.23.5`
+/// there; the text a person reads (`CFBundleShortVersionString`) keeps the full version.
+// TEST-FOR: scripts/mac-bundle and crates/dogr-backend/build.rs (which does the same for the embedded copy, checked
+// by `executable_has_bound_core_identity_and_usage_descriptions` in macos.rs)
+#[test]
+fn the_bundle_version_is_digits_and_periods_even_for_a_fork_build() {
+    for (version, build) in [("0.1.23-d5", "0.1.23.5"), ("0.1.23", "0.1.23")] {
+        let s = Scratch::new();
+        let bin = s.root.join("dogr-backend");
+        std::fs::write(&bin, format!("#!/bin/sh\necho 'dgrn {version}'\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = s.root.join("Dogr Backend.app");
+        let out = script(&s, "mac-bundle", [bin, app.clone()]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains(&format!("<key>CFBundleVersion</key><string>{build}</string>")), "{plist}");
+        assert!(plist.contains(&format!("<key>CFBundleShortVersionString</key><string>{version}</string>")), "{plist}");
+    }
+}
+
 #[test]
 fn mac_sign_uses_runtime_and_entitlements_even_for_ad_hoc_builds() {
     let s = Scratch::new();

@@ -92,13 +92,14 @@ Updates restart the core while holders keep the terminals running.
 An update may also restart an older running core when the installed binary is already current.
 
 Release installers and updates download a manifest and check the archive's SHA-256 against it.
-There is no default release service: `dgrn update` and the installers need `DGRN_RELEASES_URL`. Use an HTTPS one you trust.
+The default release service is this repository's GitHub releases page; `DGRN_RELEASES_URL` replaces it (use an HTTPS one you trust).
+It is never the upstream herdr-core service, which would replace this program.
 This trusts the release service and HTTPS; a checksum is not an independently signed release manifest.
 The manifest is not verified with a separate signing key.
 
-Windows release signing is conditional in the release workflow.
-When the signing profile is configured, the workflow signs and verifies the executable with Azure Artifact Signing.
-If the profile is unset, it publishes unsigned builds. Windows may block those builds.
+Windows release builds are not signed: the release workflow has no Windows signing step. Windows may block them
+(SmartScreen), and only the checksum in the manifest ties a download to the release.
+macOS builds are signed and notarized by the workflow when the repository has the Apple secrets.
 Do not assume every downloaded build is signed.
 
 `dgrn update --from /path/to/dogr-backend` installs a local build instead of downloading one.

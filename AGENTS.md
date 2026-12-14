@@ -22,8 +22,12 @@ with it: environment variables are `DGRN_*`, folders, sockets, service and
 launchd names are `dogr-backend` / `dgrn`. Never add an `HC_*` variable or a
 `herdr-core` / `hc` path or label. The wire protocol with Herdr peers and its
 cloud (ALPN, invite and header names, `*.herdr.dev` hosts) keeps its old names
-on purpose. `dgrn update` has no default release service (`DGRN_RELEASES_URL`);
-the upstream one would install herdr-core over this program.
+on purpose. `dgrn update` and the installers default to the fork's own GitHub
+releases page, `https://github.com/mithyer/dogr-backend/releases`
+(`DEFAULT_URL` in `crates/dogr-backend/src/releases.rs`, repeated in
+`distribution/install.sh` and `install.ps1`; a test keeps the three equal).
+`DGRN_RELEASES_URL` points elsewhere. Never make the upstream service the
+default: it would install herdr-core over this program.
 To take upstream changes, do not `git merge upstream/master`: follow
 "Taking upstream changes" below. `scripts/rebrand.py` only renames; every other
 decision is a normal commit on master.
@@ -35,11 +39,25 @@ ours: it only goes up and never restarts when that part changes
 `crates/dogr-backend/src/cli/update.rs` compares it first, and a build without
 one counts as 0. Release with `just release-prepare 0.1.23-d5` (no `v`).
 When an upstream sync conflicts on `version` in `crates/dogr-backend/Cargo.toml`,
-keep the new prefix and the next build number. Two things still assume the old
-form and have not been checked: the `publish` job in
-`.github/workflows/release.yml` runs only for upstream's maintainer account, and
-macOS gets the version as `CFBundleVersion` (`distribution/macos-Info.plist`),
-which Apple documents as digits and dots only.
+keep the new prefix and the next build number. macOS wants `CFBundleVersion` to be
+digits and periods only, so `-d5` becomes `.5` there (`0.1.23.5`) while
+`CFBundleShortVersionString` keeps `0.1.23-d5`: `scripts/mac-bundle` and
+`crates/dogr-backend/build.rs` both do it, `distribution/macos-Info.plist` has
+the two placeholders. Apple's notary service has not been tried with it (Ghostty,
+vendored here, notarizes with a non-numeric short version).
+
+A release is a `v<version>` tag pushed by the repository owner (`release.yml`).
+It builds five targets, then `publish` makes a GitHub release of that tag: the
+archives, `manifest.json` and the two installers are its files, created as a
+draft and published last (`gh release create --draft`, then `gh release edit
+--draft=false --latest`), so `latest` never points at half a release. Nothing
+else is needed to publish: no R2, no Azure, no variables. Windows builds are not
+signed. The macOS build step needs the `release` environment's secrets
+(`APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`,
+`APPLE_API_KEY_ID`, `APPLE_API_ISSUER`); until they are set a tag fails there,
+on purpose: a tag never falls back to the ad-hoc signature, so no release goes
+out that macOS would not trust. Builds without a tag (`workflow_dispatch`) sign
+ad-hoc and publish nothing.
 
 `dgrn --skill` prints the manual in `crates/dogr-backend/src/SKILL.md`. The
 installable skill is the short stub in `skills/dogr-backend/SKILL.md`: it says
@@ -163,7 +181,7 @@ docs (`sh scripts/docs.sh --write`), then run `just check`.
   folder holds only untracked files that the switch could not remove (on macOS
   usually `.DS_Store`). Delete that folder and run again: going on would rewrite
   the old folder in place.
-- Hand decisions (no default release service, identifier-only macOS signature,
+- Hand decisions (this fork's default release service, identifier-only macOS signature,
   the coexistence test) go into normal commits on `master`, never into
   `rebrand`. A conflict left after the merge means upstream changed a line this
   fork also changed by hand.

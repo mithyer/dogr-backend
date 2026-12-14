@@ -57,7 +57,11 @@ fn executable_has_bound_core_identity_and_usage_descriptions() {
     {
         assert!(plist.contains(value), "{plist}");
     }
-    assert!(!plist.contains("@VERSION@"), "{plist}");
+    assert!(!plist.contains("@VERSION@") && !plist.contains("@BUILD@"), "{plist}");
+    // Apple: the build version is digits and periods only, whatever suffix the release version carries.
+    let build = plist.split("CFBundleVersion").nth(1).and_then(|rest| rest.split("<string>").nth(1)).unwrap();
+    let build = build.split("</string>").next().unwrap();
+    assert!(!build.is_empty() && build.chars().all(|c| c.is_ascii_digit() || c == '.'), "{build:?} in {plist}");
 }
 
 #[test]

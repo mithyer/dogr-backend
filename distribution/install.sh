@@ -1,16 +1,18 @@
 #!/bin/sh
 # Installs dogr-backend (dgrn), or updates it:
 #
-#   DGRN_RELEASES_URL=<release service> sh install.sh
+#   sh install.sh
 #
 # Into ~/.local/bin/dogr-backend, with `dgrn` beside it only if no `dgrn` exists
 # (some window managers ship one). A dgrn that is already there is swapped
 # the planned way (dgrn update --from): running terminals keep running. One
 # from a package manager is left to it. DGRN_VERSION=0.2.0 picks a version;
-# DGRN_RELEASES_URL names the release service (required: there is no default).
+# DGRN_RELEASES_URL names another release service (the default is this repository's
+# releases page), laid out like a GitHub releases page: https://github.com/<owner>/<repo>/releases.
+# Keep the default in step with DEFAULT_URL in crates/dogr-backend/src/releases.rs.
 set -eu
 
-releases=${DGRN_RELEASES_URL:-}
+releases=${DGRN_RELEASES_URL:-https://github.com/mithyer/dogr-backend/releases}
 bin=${DGRN_INSTALL_DIR:-$HOME/.local/bin}
 
 say() { printf '%s\n' "$*"; }
@@ -18,7 +20,6 @@ fail() { say "dgrn: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1"; }
 need curl
 need tar
-[ -n "$releases" ] || fail "set DGRN_RELEASES_URL to the release service"
 
 case "$(uname -s)" in
   Linux) os=linux ;;
@@ -40,8 +41,9 @@ sha256() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp" "$bin/dogr-backend.staged"' EXIT
 
-manifest="$releases/core/latest.json"
-[ -n "${DGRN_VERSION:-}" ] && manifest="$releases/core/$DGRN_VERSION/manifest.json"
+# Keep this layout in step with crates/dogr-backend/src/releases.rs.
+manifest="$releases/latest/download/manifest.json"
+[ -n "${DGRN_VERSION:-}" ] && manifest="$releases/download/v$DGRN_VERSION/manifest.json"
 curl -fsSL "$manifest" -o "$tmp/manifest.json" || fail "cannot reach $manifest"
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
 flat=$(tr -d '\n ' < "$tmp/manifest.json")

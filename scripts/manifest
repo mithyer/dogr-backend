@@ -7,7 +7,9 @@ tests building a fake release):
 {version, generation, notes, targets: {"<os>-<arch>": {url, sha256}}}.
 Version from crates/dogr-backend/Cargo.toml, generation from api.rs; the
 notes line from $NOTES, else "dogr-backend <version>". URLs under
-$RELEASES_URL (default https://releases.herdr.dev)/core/<version>/.
+$RELEASES_URL/download/v<version>/ (required: the script never guesses it; for GitHub it is
+https://github.com/<owner>/<repo>/releases, which is what `release.yml` passes).
+Keep the layout in step with crates/dogr-backend/src/releases.rs.
 """
 import hashlib, json, os, pathlib, re, sys
 
@@ -16,12 +18,12 @@ cargo = (root / "crates/dogr-backend/Cargo.toml").read_text()
 version = re.search(r'^version = "(.+)"', cargo, re.M).group(1)
 api = (root / "crates/dogr-backend/src/api.rs").read_text()
 generation = int(re.search(r"pub const GENERATION: u32 = (\d+);", api).group(1))
-base = os.environ.get("RELEASES_URL", "https://releases.herdr.dev").rstrip("/")
+base = (os.environ.get("RELEASES_URL") or sys.exit("manifest: set RELEASES_URL to the releases page's URL")).rstrip("/")
 
 targets = {}
 for f in sorted([*pathlib.Path(sys.argv[1]).glob("dogr-backend-*.tar.gz"), *pathlib.Path(sys.argv[1]).glob("dogr-backend-*.zip")]):
     name = f.name.removeprefix("dogr-backend-").removesuffix(".tar.gz").removesuffix(".zip")
-    targets[name] = {"url": f"{base}/core/{version}/{f.name}", "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
+    targets[name] = {"url": f"{base}/download/v{version}/{f.name}", "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
 if not targets:
     sys.exit(f"manifest: no dogr-backend-*.tar.gz or .zip in {sys.argv[1]}")
 

@@ -54,7 +54,8 @@ impl Releases {
             port.is_some()
         });
         r.url = format!("http://127.0.0.1:{}", port.unwrap());
-        let dir = r.root.join("core").join(version);
+        // The layout of a GitHub releases page: `download/v<version>/` and `latest/download/`.
+        let dir = r.root.join("download").join(format!("v{version}"));
         std::fs::create_dir_all(&dir).unwrap();
         let bin_dir = Path::new(BIN).parent().unwrap();
         for t in targets {
@@ -102,9 +103,10 @@ impl Releases {
         let manifest = String::from_utf8(out.stdout)
             .unwrap()
             .replace(&format!("\"version\": \"{THIS}\""), &format!("\"version\": \"{version}\""))
-            .replace(&format!("/core/{THIS}/"), &format!("/core/{version}/"));
+            .replace(&format!("/download/v{THIS}/"), &format!("/download/v{version}/"));
         std::fs::write(dir.join("manifest.json"), &manifest).unwrap();
-        std::fs::write(r.root.join("core/latest.json"), &manifest).unwrap();
+        std::fs::create_dir_all(r.root.join("latest/download")).unwrap();
+        std::fs::write(r.root.join("latest/download/manifest.json"), &manifest).unwrap();
         r
     }
 }
@@ -576,7 +578,7 @@ fn install_script_downloads(s: &Session, url: &str, releases: &str, installed: b
     std::fs::write(
         stub.join("curl"),
         format!(
-            "#!/bin/sh\nout=; url=; prev=\nfor a; do\n  if [ \"$prev\" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi\n  prev=$a\ndone\necho \"$url\" >> {log}\ncase $url in */latest.json) cp {list} \"$out\"; exit 0 ;; esac\nexit 22\n",
+            "#!/bin/sh\nout=; url=; prev=\nfor a; do\n  if [ \"$prev\" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi\n  prev=$a\ndone\necho \"$url\" >> {log}\ncase $url in */latest/download/manifest.json) cp {list} \"$out\"; exit 0 ;; esac\nexit 22\n",
             log = log.display(),
             list = list.display()
         ),
@@ -600,25 +602,69 @@ fn install_script_downloads(s: &Session, url: &str, releases: &str, installed: b
     std::fs::read_to_string(log).unwrap().lines().last().unwrap().to_owned()
 }
 
-/// The download counter on releases.herdr.dev: plain release URLs say install
+/// The download counter of a release server (upstream's had one; GitHub ignores the query): plain release URLs say install
 /// or update; a mirror's query (a signed URL) or fragment, or another host,
 /// is fetched exactly as the list gives it.
 #[test]
 fn the_install_script_marks_only_plain_release_downloads() {
     let s = Session::new();
     let r = "https://releases.example";
-    let tarball = format!("{r}/core/1.0.0/dogr-backend-{}.tar.gz", here());
+    let tarball = format!("{r}/download/v1.0.0/dogr-backend-{}.tar.gz", here());
     assert_eq!(install_script_downloads(&s, &tarball, r, false), format!("{tarball}?src=install"));
     assert_eq!(install_script_downloads(&s, &tarball, r, true), format!("{tarball}?src=update"));
     for url in [
         format!("{tarball}?sig=a%2Fb&exp=1"),
         format!("{tarball}?src=install"),
         format!("{tarball}#x"),
-        "https://mirror.example/core/1.0.0/dgrn.tar.gz".to_owned(),
-        "https://releases.example.evil/core/1.0.0/dgrn.tar.gz".to_owned(),
+        "https://mirror.example/download/v1.0.0/dgrn.tar.gz".to_owned(),
+        "https://releases.example.evil/download/v1.0.0/dgrn.tar.gz".to_owned(),
     ] {
         assert_eq!(install_script_downloads(&s, &url, r, false), url);
     }
+}
+
+/// With no release service set (or an empty one), `dgrn update` and both installers ask this repository's releases
+/// page, `dogr_backend::releases::DEFAULT_URL`, and the installers' own copy of it is the same. curl is stubbed to
+/// record the address it is given, so nothing touches the network.
+// TEST-FOR: crates/dogr-backend/src/releases.rs[DEFAULT_URL], distribution/install.sh, distribution/install.ps1
+#[test]
+fn without_a_release_service_set_dgrn_and_both_installers_use_this_repositorys_releases() {
+    let mut s = Session::new();
+    let default = dogr_backend::releases::DEFAULT_URL;
+    let want = format!("{default}/latest/download/manifest.json");
+    let stub = s.root.join("stub");
+    std::fs::create_dir_all(&stub).unwrap();
+    let log = s.root.join("urls");
+    // The address is the one argument that is neither an option nor the value of `-o`.
+    std::fs::write(
+        stub.join("curl"),
+        format!(
+            "#!/bin/sh\nprev=\nfor a; do\n  if [ \"$prev\" != -o ]; then case $a in -*) ;; *) url=$a ;; esac; fi\n  prev=$a\ndone\necho \"$url\" >> {}\nexit 22\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    Command::new("chmod").arg("755").arg(stub.join("curl")).status().unwrap();
+    s.env.push(("PATH".into(), format!("{}:/usr/bin:/bin", stub.display())));
+
+    // `dgrn update`: unset, then empty.
+    for set in [None, Some("")] {
+        s.env.retain(|(k, _)| k != "DGRN_RELEASES_URL");
+        if let Some(v) = set {
+            s.env.push(("DGRN_RELEASES_URL".into(), v.into()));
+        }
+        let (_, e) = s.err(&["--json", "update"]);
+        assert!(e["error"]["message"].as_str().unwrap().contains(&want), "{e}");
+    }
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().collect::<Vec<_>>(), [want.as_str(); 2]);
+
+    // install.sh runs here, so it is checked by what it asks for.
+    let out = s.program("sh").arg(format!("{ROOT}/../../distribution/install.sh")).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("cannot reach {want}")), "{out:?}");
+
+    // install.ps1 only runs on Windows (tests/windows.rs): here it must carry the same address.
+    let ps1 = std::fs::read_to_string(format!("{ROOT}/../../distribution/install.ps1")).unwrap();
+    assert!(ps1.contains(&format!("\"{default}\"")), "install.ps1 does not name {default}");
 }
 
 #[test]
@@ -637,7 +683,7 @@ fn dgrn_update_downloads_checks_and_swaps() {
     assert_eq!((up["restarted"].as_bool(), up["release"].as_str()), (Some(true), Some(NEWER)), "{up}");
     assert_ne!(s.json(&["server", "status"])["pid"], pid);
 
-    let tar = r.root.join(format!("core/{NEWER}/dogr-backend-{}.tar.gz", here()));
+    let tar = r.root.join(format!("download/v{NEWER}/dogr-backend-{}.tar.gz", here()));
     std::fs::write(&tar, b"not what the list says").unwrap();
     let (_, e) = s.err(&["--json", "update"]);
     assert_eq!(e["error"]["kind"], "refused", "a damaged download changes nothing: {e}");
@@ -672,7 +718,7 @@ fn dgrn_update_to_a_version_takes_at_least_that_one() {
 fn dgrn_update_never_takes_a_release_of_another_generation() {
     let mut s = Session::new();
     let r = Releases::new(&s, NEWER, &[&here()]);
-    let latest = r.root.join("core/latest.json");
+    let latest = r.root.join("latest/download/manifest.json");
     let breaking = std::fs::read_to_string(&latest).unwrap().replace("\"generation\": 1", "\"generation\": 2");
     std::fs::write(&latest, breaking).unwrap();
     let dir = s.root.join(".local/bin");
@@ -707,7 +753,9 @@ fn a_machine_of_another_cpu_gets_the_released_build_for_it() {
     let t = run(&s, &["sh", "-c", &format!("{BIN} machine add odd; echo added-$?; sleep 100")]);
     wait_until("the offer", || text(&s, &t).contains("[Y/n]"));
     s.json(&["send", &t, "y"]);
-    wait_until("added", || text(&s, &t).contains("added-0"));
+    // The whole remote install: unpack, four signature checks, copy, start a core. 3 s alone on macOS, but ~10 s
+    // while this file's other tests run at once, so the default 10 s limit failed it every time it ran with them.
+    wait_until_for("added", std::time::Duration::from_secs(60), || text(&s, &t).contains("added-0"));
     assert!(odd.root.join(".local/bin/dogr-backend").is_file());
     odd.bin = odd.root.join(".local/bin/dogr-backend");
     drop(r);

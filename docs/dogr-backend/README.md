@@ -1,6 +1,6 @@
 # dogr-backend Architecture and Migration Plan
 
-> Status: Revised design proposal, rev 5: checkpoint/recovery, kept-respawn, RAM cap, and seam fixes (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
+> Status: Revised design proposal, rev 6: kept-respawn crash safety, resize and alt-screen checkpoints, per-segment metrics index, search paging, and seam tolerance (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
 >
 > Naming: "dogr-backend" is the product name of this fork. The crate and binary stay `herdr-core` / `hc`; nothing in this plan renames them.
 
@@ -62,8 +62,8 @@ The design is split by topic. Section numbers are global: the same number points
         │     ├─ seg_<seq>.text    plain UTF-8 logical lines              │
         │     ├─ seg_<seq>.style   style runs, links, cell widths         │
         │     └─ seg_<seq>.idx     fixed-width index (commit log)         │
-        │  3. LRU-bounded in-RAM metrics index: display_cols + wide bitmaps│
-        │  4. Unified view = [disk segments] + [write buffer] + [live screen]
+        │  3. Per-segment metrics index (LRU, RAM cap): cols + wide bits  │
+        │  4. Unified view = [disk] + [write buffer] + [live screen]      │
         │  5. RPC (terminal.* namespace)                                  │
         │     ├─ terminal.attach           raw live stream (Follow)       │
         │     ├─ terminal.history.metrics  exact total_visual_rows        │
@@ -93,7 +93,7 @@ The design is split by topic. Section numbers are global: the same number points
 | **PTY ownership & crash isolation** | `holder` (reused) | Keep the dual-process model of `crates/herdr-core/src/holder.rs` so child programs survive backend restarts and upgrades |
 | **VT extraction & segmented persistence** | **`dogr-backend`** (`src/history/`) | Keep the active screen mutable in `libghostty-vt`; export complete logical lines once they are fully in scrollback; batch the encoded lines in a RAM write buffer; a dedicated writer thread writes them to rotating segments and checkpoints |
 | **Unified anchor & pagination API** | **`dogr-backend`** | Serve `before`, `after`, `around` and `tail` slices across disk segments, the write buffer and the live screen; encode styled spans with semantic colors |
-| **Exact scroll metrics** | **`dogr-backend`** (compute)<br>**`dogr-desktop`** (draw) | Backend keeps an LRU-bounded in-RAM index (`display_cols`, wide-cell bitmaps) and per-`cols` prefix sums; frontend `scrollbar.rs` maps `u64` rows to thumb geometry in `f64` |
+| **Exact scroll metrics** | **`dogr-backend`** (compute)<br>**`dogr-desktop`** (draw) | Backend keeps a per-segment in-RAM index (`display_cols`, wide-cell bitmaps; LRU by segment under a global RAM cap) and per-`cols` prefix sums; frontend `scrollbar.rs` maps `u64` rows to thumb geometry in `f64` |
 | **Multi-viewer sizing & preemption** | **`dogr-backend`** (arbitrate)<br>**`dogr-desktop`** (adapt & claim) | Decouple focus (`DEC 1004`) from size ownership; change the PTY size only on an explicit `terminal.claim_size`; non-controllers show the controller's grid scaled or panned in Follow mode |
 | **Virtualized viewport & async painting** | **`dogr-desktop`** (`dogr-term`) | Render the live screen in `Follow` mode; keep a sparse anchor-indexed page cache, blank placeholders, anchor selection and link detection in `History` mode |
 | **Disk search, previews & jumping** | **`dogr-backend`** (search)<br>**`dogr-desktop`** (UI) | Search the live screen and `seg_*.text` backwards on blocking workers with cooperative cancellation; stream bounded previews with exact `{seq, byte_start, byte_end}` |

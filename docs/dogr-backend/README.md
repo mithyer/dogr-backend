@@ -1,10 +1,10 @@
 # dogr-backend Architecture and Migration Plan
 
-> Status: Revised design proposal, rev 8: plain paged search (cancellable locally and remotely), kept respawn after `record_finish` with the tracked ref inside the active screen, a finish hook that tolerates a missing screen, latest-wins resize checkpoints, core-owned metrics passes, and opt-in history notifications (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
+> Status: Revised design proposal, rev 8: plain paged search (cancellable locally and remotely), kept respawn after `record_finish` with the tracked ref inside the active screen, a finish hook that tolerates a missing screen, latest-wins resize checkpoints, core-owned metrics passes, and opt-in history notifications (based on the `mithyer/dogr-backend` fork, targeting `dogr-desktop` and multi-frontend workflows)
 >
-> Naming: "dogr-backend" is the product name of this fork. The crate and binary stay `herdr-core` / `hc`; nothing in this plan renames them.
+> Naming: "dogr-backend" is the product name of this fork. The crate and binary are `dogr-backend`, the command is `dgrn` (upstream: `herdr-core` / `hc`). It shares nothing with an installed `herdr-core`: own `DGRN_*` variables, own `dogr-backend` state, config, socket and service names, so both run on one machine.
 
-This document specifies the architectural transition from `herdr-core` to `dogr-backend`: storage and VT extraction, batched disk writes, checkpointed crash recovery, exact wide-character reflow metrics, anchor-based pagination with RLE styled encoding, decoupled multi-viewer sizing, remote/concurrency boundaries, disk-backed search, and the `dogr-desktop` interface contract. Section [9](rollout.md#9-phased-implementation-plan) orders the work, section [10](rollout.md#10-open-questions-and-non-goals) lists what is still undecided.
+This document specifies the architectural transition from upstream `herdr-core` to `dogr-backend`: storage and VT extraction, batched disk writes, checkpointed crash recovery, exact wide-character reflow metrics, anchor-based pagination with RLE styled encoding, decoupled multi-viewer sizing, remote/concurrency boundaries, disk-backed search, and the `dogr-desktop` interface contract. Section [9](rollout.md#9-phased-implementation-plan) orders the work, section [10](rollout.md#10-open-questions-and-non-goals) lists what is still undecided.
 
 ---
 
@@ -24,13 +24,13 @@ The design is split by topic. Section numbers are global: the same number points
 
 ## 1. Background and Goals
 
-### 1.1 Current Limitations in `herdr-core` and `dogr-desktop`
+### 1.1 Current Limitations in `dogr-backend` (before this plan) and `dogr-desktop`
 
 | Dimension | Current Implementation | Limitations |
 | --- | --- | --- |
-| **Content storage** | `holder` keeps a 1 MiB circular tail buffer `Term.tail` (`crates/herdr-core/src/holder.rs`); `core` holds an in-memory `libghostty-vt` screen in `State.screens` capped by default at 5 MiB (`history_mb`), persisting `<state>/screens/<addr>.snap` only on exit or handover (`crates/herdr-core/src/runtime.rs`) | Scrollback older than 5 MiB is evicted and lost; history cannot serve as a durable, searchable archive |
+| **Content storage** | `holder` keeps a 1 MiB circular tail buffer `Term.tail` (`crates/dogr-backend/src/holder.rs`); `core` holds an in-memory `libghostty-vt` screen in `State.screens` capped by default at 5 MiB (`history_mb`), persisting `<state>/screens/<addr>.snap` only on exit or handover (`crates/dogr-backend/src/runtime.rs`) | Scrollback older than 5 MiB is evicted and lost; history cannot serve as a durable, searchable archive |
 | **Fetching and display** | `dogr-desktop` hardcodes `HISTORY_LINES = 2000` in `terminal.attach` (`crates/dogr-app/src/attached_io.rs`) and maintains a second local `libghostty-vt` in `dogr-term` capped at 10,000 lines / 10 MB (`crates/dogr-term/src/vt.rs`) | Output prior to the latest 2,000 lines cannot be viewed on attach or reconnect; clients duplicate scrollback memory |
-| **Multi-viewer sizing** | `herdr-core` already supports `size_control` / `leads` (`crates/herdr-core/src/viewers.rs`), but `attach`, `viewer_input`, `viewer_resize`, and `viewer_focus` all call `apply_size()` to take leadership; on the desktop side, `on_focus(true, true)` returns `OnFocus::Claim` (`attached_io.rs`) and clicking the screen calls `take_size()` (`crates/dogr-term/src/view.rs`) | Focusing a pane, clicking to select text, or dragging a scrollbar steals the shared PTY grid and triggers `SIGWINCH` reflows on other windows/devices |
+| **Multi-viewer sizing** | `dogr-backend` already supports `size_control` / `leads` (`crates/dogr-backend/src/viewers.rs`), but `attach`, `viewer_input`, `viewer_resize`, and `viewer_focus` all call `apply_size()` to take leadership; on the desktop side, `on_focus(true, true)` returns `OnFocus::Claim` (`attached_io.rs`) and clicking the screen calls `take_size()` (`crates/dogr-term/src/view.rs`) | Focusing a pane, clicking to select text, or dragging a scrollbar steals the shared PTY grid and triggers `SIGWINCH` reflows on other windows/devices |
 | **Scrolling and search** | Scrollbar metrics and text search depend on the frontend's local in-memory `libghostty-vt` (`crates/dogr-term/src/view.rs`, `crates/dogr-app/src/find.rs`) | Prevents sparse virtualized scrollbar jumping with async loading and full-history disk search |
 
 ### 1.2 Target Architecture Goals
@@ -41,7 +41,7 @@ The design is split by topic. Section numbers are global: the same number points
 4. **Seamless live/history boundary**: `terminal.attach` remains non-preemptive and raw-byte-compatible for live viewing, while all `terminal.history.*` queries present one unified view over immutable disk segments plus the live active screen.
 5. **Decoupled focus and explicit PTY controller preemption**: Focusing, scrolling, or selecting text never steals PTY dimensions (while preserving `DEC 1004` focus reporting); interactive control is claimed explicitly via `terminal.claim_size`.
 6. **Virtualized async rendering and disk search**: Dragging into uncached ranges paints blank placeholders immediately, debounces/cancels stale fetches, and searches both live output and the on-disk text backwards with drift-free jumping.
-7. **Fork isolation and backwards compatibility**: New capabilities live in an isolated `crates/herdr-core/src/history/` module, follow `herdr-core`'s `terminal.*` RPC conventions, forward cleanly across remote SSH/P2P hops, and stay opt-in behind `hello.features` so CLI `hc attach` and vanilla `herdr-core` peers continue working unchanged.
+7. **Fork isolation and backwards compatibility**: New capabilities live in an isolated `crates/dogr-backend/src/history/` module, follow `dogr-backend`'s `terminal.*` RPC conventions, forward cleanly across remote SSH/P2P hops, and stay opt-in behind `hello.features` so CLI `dgrn attach` and vanilla upstream `herdr-core` peers continue working unchanged.
 8. **Bounded and switchable**: history has per-terminal and global disk limits and can be turned off (`history_disk_mb = 0`); a slow or full disk degrades history with an explicit gap marker and never blocks live terminals (sections [3.6](storage.md#36-limits-and-privacy) and [5.1](runtime.md#51-single-threaded-runtime-and-lock-discipline)).
 
 ---
@@ -56,7 +56,7 @@ The design is split by topic. Section numbers are global: the same number points
         │                    dogr-backend (core fork)                     │
         │  1. Live VT (libghostty-vt): the active screen stays mutable    │
         │     └─ a tracked grid ref marks the last exported row           │
-        │  2. History engine (crates/herdr-core/src/history/)             │
+        │  2. History engine (crates/dogr-backend/src/history/)             │
         │     ├─ write buffer      lines batched in RAM, written in bulk  │
         │     ├─ ckpt              crash recovery point (offset + screen) │
         │     ├─ seg_<seq>.text    plain UTF-8 logical lines              │
@@ -90,7 +90,7 @@ The design is split by topic. Section numbers are global: the same number points
 
 | Capability | Owner | Responsibilities |
 | --- | --- | --- |
-| **PTY ownership & crash isolation** | `holder` (reused) | Keep the dual-process model of `crates/herdr-core/src/holder.rs` so child programs survive backend restarts and upgrades |
+| **PTY ownership & crash isolation** | `holder` (reused) | Keep the dual-process model of `crates/dogr-backend/src/holder.rs` so child programs survive backend restarts and upgrades |
 | **VT extraction & segmented persistence** | **`dogr-backend`** (`src/history/`) | Keep the active screen mutable in `libghostty-vt`; export complete logical lines once they are fully in scrollback; batch the encoded lines in a RAM write buffer; a dedicated writer thread writes them to rotating segments and checkpoints |
 | **Unified anchor & pagination API** | **`dogr-backend`** | Serve `before`, `after`, `around` and `tail` slices across disk segments, the write buffer and the live screen; encode styled spans with semantic colors |
 | **Exact scroll metrics** | **`dogr-backend`** (compute)<br>**`dogr-desktop`** (draw) | Backend keeps a per-segment in-RAM index (`display_cols`, wide-cell bitmaps; LRU by segment under a global RAM cap) and per-`cols` prefix sums; frontend `scrollbar.rs` maps `u64` rows to thumb geometry in `f64` |

@@ -60,7 +60,7 @@ Instead, `terminal.history.fetch` returns **RLE styled spans** with per-response
 
 ### 4.3 Core History Endpoints (`terminal.history.*`)
 
-All history methods live under `terminal.*` to match `herdr-core`'s namespace, CLI generation, OpenRPC schema (`HC_UPDATE_SCHEMA=1 cargo test -p herdr-core --test m0`) and remote routing (`ON_A_TERMINAL`). Handlers and types go into new files (`api/history.rs`, `api/history_types.rs`), because `api.rs` (45.8 KB) is close to the 48 KB cap.
+All history methods live under `terminal.*` to match `dogr-backend`'s namespace, CLI generation, OpenRPC schema (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`) and remote routing (`ON_A_TERMINAL`). Handlers and types go into new files (`api/history.rs`, `api/history_types.rs`), because `api.rs` (45.8 KB) is close to the 48 KB cap.
 
 #### 1) `terminal.history.metrics` (Exact Scrollbar Region Calculation)
 
@@ -99,11 +99,11 @@ All history methods live under `terminal.*` to match `herdr-core`'s namespace, C
 
 #### 4) History notifications (`events.subscribe`, opt-in)
 
-- **Why opt-in**: `events.subscribe` is the stream of fact changes for every subscriber: `hc events`, agents and the remote mirror (`remote.rs:513` subscribes with empty params, so it hears the whole machine). Its `Filter` cannot select by event type, every event takes a number from the global `events.seq`, and a plain subscriber that falls 1,024 events behind (`PLAIN_QUEUE`) is reset with `missed`. A per-tick history event sent to everyone would drown those facts, so it is sent **only** to a subscription that asks.
+- **Why opt-in**: `events.subscribe` is the stream of fact changes for every subscriber: `dgrn events`, agents and the remote mirror (`remote.rs:513` subscribes with empty params, so it hears the whole machine). Its `Filter` cannot select by event type, every event takes a number from the global `events.seq`, and a plain subscriber that falls 1,024 events behind (`PLAIN_QUEUE`) is reset with `missed`. A per-tick history event sent to everyone would drown those facts, so it is sent **only** to a subscription that asks.
 - **Request**: `SubscribeParams` gets `history: bool` (default `false`), meant to be combined with `terminal`. Without `history: true` a subscriber never hears a `history` event, the mirror included.
 - **Event**: `{ "type": "history", "terminal", "data": { "base_seq": u64, "live_start_seq": u64 } }`. The bounds do not depend on `cols`. It is coalesced per terminal (leading plus trailing edge) to at most 4 per second and only sent while something changed. A `History`-mode viewer answers it with its own `terminal.history.metrics(cols, rows)`.
 - **Remote terminals**: the mirror does not carry `history` events, so a viewer of a terminal on another machine polls `terminal.history.metrics` about every 500 ms while it is in `History` mode (`O(1)` on a warm width, and `live_start_seq` in the reply shows whether anything changed).
-- Adding `history` to `SubscribeParams` changes the published schema: regenerate it (`HC_UPDATE_SCHEMA=1 cargo test -p herdr-core --test m0`).
+- Adding `history` to `SubscribeParams` changes the published schema: regenerate it (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`).
 
 ---
 

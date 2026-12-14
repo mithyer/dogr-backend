@@ -10,7 +10,7 @@ Frontend changes are implemented and tracked in the `dogr-desktop` repository; t
 
 | Frontend area | Backend guarantees | Frontend must |
 | --- | --- | --- |
-| **Capabilities**<br>`dogr-shell`, `dogr-hc` | `hello.features` advertises `paged_history`, `disk_search`, `explicit_size_claim`, evaluated against the **target** machine (as `size_control` is today) | Add the matching `Capability` values and typed methods (`history_metrics`, `history_fetch`, `history_copy`, `history_search`, `claim_size`); decode RLE rows; page searches with the stateless cursor, send `$/cancelRequest` for the call in flight, subscribe with `history: true` for local terminals, poll `metrics` for remote ones; fall back to local scrollback against vanilla `herdr-core` |
+| **Capabilities**<br>`dogr-shell`, `dogr-hc` | `hello.features` advertises `paged_history`, `disk_search`, `explicit_size_claim`, evaluated against the **target** machine (as `size_control` is today) | Add the matching `Capability` values and typed methods (`history_metrics`, `history_fetch`, `history_copy`, `history_search`, `claim_size`); decode RLE rows; page searches with the stateless cursor, send `$/cancelRequest` for the call in flight, subscribe with `history: true` for local terminals, poll `metrics` for remote ones; fall back to local scrollback against vanilla upstream `herdr-core` |
 | **Attach and focus**<br>`dogr-app` (`attached_io.rs`, `pump.rs`) | Negotiated viewers never gain the size by focus, click, scroll or non-leader resize (section [6.2](runtime.md#62-decoupled-focus-vs-explicit-controller-preemption-terminalclaim_size)) | Send `history: 0` when `paged_history` is negotiated; make focus forward `DEC 1004` only (`OnFocus::Tell`); drop the implicit `take_size()` on click; call `claim_size` only on typing or the explicit "Take control" action |
 | **Term view**<br>`dogr-term` (`view.rs`, `vt.rs`, `paint.rs`) | Rows carry semantic colors (`Default` / `Ansi` / `Rgb`), optional `uc` underline color, links, `seq`, `sub_wrap` and `cells` (display cells used) | Reuse `paint.rs`; add a theme-aware span decoder (`palette16`, `minimum_contrast`); `Follow` renders the local VT; scrolling up calls `fetch(tail, scroll_up, scroll_cols)` to lock into `History`, which renders fetched slices with blank placeholders on uncached ranges and debounced (~30–50 ms), cancelled fetches; anchor selection plus `terminal.history.copy`; link detection (`links.rs`) over fetched rows |
 | **Scrollbar**<br>`dogr-term/src/scrollbar.rs` | `u64` visual-row totals from `metrics` | Do the thumb/row math in `f64`, keeping coordinates `u64` (`f32` loses precision above about 16M rows) |
@@ -38,7 +38,7 @@ Each phase starts with the tests in its last column (the repository is test-firs
 **Repository rules checklist** (`AGENTS.md`):
 
 - New code goes into new files (`history/`, `api/history.rs`); `api.rs` (45.8 KB), `api/types.rs` (34.9 KB) and `server.rs` (34.1 KB) get no more than small hooks.
-- Regenerate the schema (`HC_UPDATE_SCHEMA=1`), run `just notices` for any new dependency, update `crates/herdr-core/src/SKILL.md` and `CHANGELOG.md`.
+- Regenerate the schema (`DGRN_UPDATE_SCHEMA=1`), run `just notices` for any new dependency, update `crates/dogr-backend/src/SKILL.md` and `CHANGELOG.md`.
 - The focus change alters documented behavior for negotiated clients, so it needs the maintainer's agreement before it merges upstream.
 - Phase 0 and the `ghostty-vt` wrapper changes are written to be upstreamable. Only history storage stays fork-only. This keeps the fork's footprint in shared files (`server.rs`, `viewers.rs`, `runtime.rs`, `runtime/holders.rs`, `api.rs`, `remote/route.rs`) as small as possible when merging upstream.
 
@@ -53,8 +53,8 @@ Each phase starts with the tests in its last column (the repository is test-firs
 | 1 | Non-controller Follow mode: show the controller's grid scaled or panned (current plan), or push a server-rendered live tail at the viewer's own `cols`? The second removes the seam jump but adds a streaming API. It would also remove the one-time shift and one-row tolerance of the `Follow` to `History` seam (section [6.1](runtime.md#61-hybrid-live-stream-follow-and-unified-history-history)); the other way to be exact is a `seq` stamp in the raw attach stream | Phase 4 |
 | 2 | Search semantics: literal or regex, case rules, Unicode normalization. They must match the frontend's local `ghostty_search_*` behavior | Phase 3 |
 | 3 | Checkpoint cost: is the lightweight `O(screen + pending_rows)` checkpoint small enough at a 256 KiB cadence for 50 busy terminals? If not, lengthen the holder tail or lower the cadence | Phase 1b-i |
-| 4 | Defaults for `history_disk_mb` / `history_disk_total_mb` and the global metrics-index RAM cap (proposed 64 MiB), and whether history is on by default for plain `hc` users | Phase 1b-ii / 2b |
-| 5 | Should legacy `hc attach history:N` and finished `terminal.read` (currently capped at `FINISHED_LINES = 1000`) read beyond their existing caps through the unified view? | Phase 2a |
+| 4 | Defaults for `history_disk_mb` / `history_disk_total_mb` and the global metrics-index RAM cap (proposed 64 MiB), and whether history is on by default for plain `dgrn` users | Phase 1b-ii / 2b |
+| 5 | Should legacy `dgrn attach history:N` and finished `terminal.read` (currently capped at `FINISHED_LINES = 1000`) read beyond their existing caps through the unified view? | Phase 2a |
 | 6 | Store OSC 133 prompt marks as line flags for jump-to-prompt? | after v1 |
 | 7 | Flush constants (256 KiB or 4096 lines per batch, 2 s quiet, 8 MiB buffer cap) are proposals, not measurements. The 256 KiB batch size is tied to the checkpoint cadence, so tune them together | Phase 1a |
 

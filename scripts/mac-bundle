@@ -1,12 +1,12 @@
 #!/bin/sh
 # Assemble before signing; the same metadata is embedded in the executable.
 set -eu
-bin=${1:?usage: mac-bundle herdr-core output.app}
-app=${2:?usage: mac-bundle herdr-core output.app}
+bin=${1:?usage: mac-bundle dogr-backend output.app}
+app=${2:?usage: mac-bundle dogr-backend output.app}
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 version=$("$bin" --version)
-version=${version#hc }
+version=${version#dgrn }
 mkdir -p "$app/Contents/MacOS"
-cp "$bin" "$app/Contents/MacOS/herdr-core"
-chmod 755 "$app/Contents/MacOS/herdr-core"
+cp "$bin" "$app/Contents/MacOS/dogr-backend"
+chmod 755 "$app/Contents/MacOS/dogr-backend"
 sed "s/@VERSION@/$version/g" "$root/distribution/macos-Info.plist" > "$app/Contents/Info.plist"

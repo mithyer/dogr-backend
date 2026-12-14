@@ -23,7 +23,7 @@ rustup target add x86_64-pc-windows-msvc
 ## Checks
 
 ```sh
-cargo build --locked -p herdr-core
+cargo build --locked -p dogr-backend
 just check
 just docs-check
 ```
@@ -32,7 +32,7 @@ just docs-check
 
 Keep OS-specific code behind `platform/` and its shared interface, without `cfg` branches in shared code. See [AGENTS.md](AGENTS.md) for the project rules.
 
-After changing dependencies, run `just notices` (Unix; needs `jq`) and review the generated licenses. Keep the [non-Cargo notices](distribution/notices/README.md) current too. `hc --licenses` and every release archive carry these texts.
+After changing dependencies, run `just notices` (Unix; needs `jq`) and review the generated licenses. Keep the [non-Cargo notices](distribution/notices/README.md) current too. `dgrn --licenses` and every release archive carry these texts.
 
 PRs target `master`. Only the maintainer publishes releases.
 At release time, write what users will notice in CHANGELOG.md under the version being released.

@@ -8,7 +8,7 @@
 
 ### 5.1 Single-Threaded Runtime and Lock Discipline
 
-`herdr-core` runs a single-threaded Tokio executor (`Builder::new_current_thread()` in `crates/herdr-core/src/server.rs:88`) and one **dedicated blocking OS thread per holder** (`read_holder` in `crates/herdr-core/src/runtime/holders.rs`), both synchronizing through the global `Core::state` mutex. The holder process reads the PTY (`holder.rs`), sends raw frames to `read_holder`, and `read_holder` acquires `core.lock()` to call `output()` (`crates/herdr-core/src/viewers.rs`). History must not stall either side:
+`dogr-backend` runs a single-threaded Tokio executor (`Builder::new_current_thread()` in `crates/dogr-backend/src/server.rs:88`) and one **dedicated blocking OS thread per holder** (`read_holder` in `crates/dogr-backend/src/runtime/holders.rs`), both synchronizing through the global `Core::state` mutex. The holder process reads the PTY (`holder.rs`), sends raw frames to `read_holder`, and `read_holder` acquires `core.lock()` to call `output()` (`crates/dogr-backend/src/viewers.rs`). History must not stall either side:
 
 - **Extraction runs inside the same lock hold as feeding the screen, with bounded work**: `output()` loops over `bytes.chunks(S)` (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)), feeding `Relay` (`feed` or one-shot `feed_to_ground`) and running the extractor after each slice. Checkpoints are checked only at complete `OUTPUT` frame boundaries. Extraction only appends encoded lines to the open batch in memory and, when a batch is sealed (section [3.3](storage.md#33-write-buffer-and-batched-writes)), hands it to the writer by a non-blocking channel send.
 - **Never perform disk I/O, reflow, metrics passes or search while holding `core.lock()` or on the executor thread.** Under the lock, only clone `Arc<SegmentHandle>` values, take a snapshot of the small active-screen tail and of the write buffer (a copy of the open batch plus `Arc` clones of the sealed ones), drop the lock, then dispatch with `tokio::task::spawn_blocking`.
@@ -22,12 +22,12 @@
 
 ### 5.3 Remote Machines (SSH / P2P) and Backwards Compatibility
 
-- **Remote routing**: Add `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy`, `terminal.history.search`, and `terminal.claim_size` to `ON_A_TERMINAL` in `crates/herdr-core/src/remote/route.rs`.
+- **Remote routing**: Add `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy`, `terminal.history.search`, and `terminal.claim_size` to `ON_A_TERMINAL` in `crates/dogr-backend/src/remote/route.rs`.
 - **Remote cancellation already works for plain calls**: a remote-routed call selects on `request_cancelled()` (`remote.rs:175`, `remote/route.rs:394`), and dropping it drops the `Asked` guard, which sends `$/cancelRequest` to the other machine. Making the history methods `Cooperative` is therefore enough for typing in a remote terminal's Find panel to stop the disk scan on the remote host; Phase 3 adds a test for it instead of new forwarding code.
 - **Per-target capability negotiation**:
-  - Advertise new capabilities in `FEATURES` (`crates/herdr-core/src/api.rs`), e.g., `"paged_history"`, `"disk_search"`, `"explicit_size_claim"`.
-  - Keep `terminal.attach` 100% backwards-compatible by default for CLI `hc attach` and existing agents; enable non-preemptive / zero-scrollback attach behavior via opt-in `AttachParams` flags.
-  - For remote terminals (`box/t7`), negotiate capabilities against the **target machine's** `hello.features` (just as `remote/viewers.rs` negotiates `size_control`), falling back gracefully to legacy local scrollback when connected to vanilla `herdr-core`.
+  - Advertise new capabilities in `FEATURES` (`crates/dogr-backend/src/api.rs`), e.g., `"paged_history"`, `"disk_search"`, `"explicit_size_claim"`.
+  - Keep `terminal.attach` 100% backwards-compatible by default for CLI `dgrn attach` and existing agents; enable non-preemptive / zero-scrollback attach behavior via opt-in `AttachParams` flags.
+  - For remote terminals (`box/t7`), negotiate capabilities against the **target machine's** `hello.features` (just as `remote/viewers.rs` negotiates `size_control`), falling back gracefully to legacy local scrollback when connected to vanilla upstream `herdr-core`.
 
 ---
 

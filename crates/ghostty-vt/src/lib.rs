@@ -3,6 +3,12 @@
 use std::ffi::c_void;
 use std::ptr;
 
+mod rows;
+pub use rows::{
+    Cell, Color, Row, STYLE_BLINK, STYLE_BOLD, STYLE_FAINT, STYLE_INVERSE, STYLE_INVISIBLE, STYLE_ITALIC,
+    STYLE_OVERLINE, STYLE_STRIKETHROUGH, STYLE_UNDERLINE_MASK, Style, TrackedRef, Wide,
+};
+
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
 

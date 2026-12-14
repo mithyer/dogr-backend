@@ -35,6 +35,7 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 mod doc;
 mod put;
 mod run;
+mod stored;
 mod types;
 use doc::*;
 use put::*;
@@ -459,32 +460,47 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         core.flush_observed().await?;
         return Ok(result);
     }
-    let result = {
+    let (mut result, before) = {
         let st = core.lock();
         let t = st.reg.terminals.get(&id).expect("resolved");
         let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
         let rows = t.rows as usize;
         let exact = t.screen == "exact";
-        let text = core.screen_text(&st, id);
+        // The screen's own memory, and the stored lines before it for what that memory no longer holds.
+        let (text, before) = stored::view(core, &st, id, lines);
         let mut complete = exact && text.is_some();
         let text = text.unwrap_or_default();
         let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
+        let held = before.as_ref().map_or(0, stored::Before::len);
         let start = all.len().saturating_sub(rows + lines);
         // Asked for more than is kept, and more was printed than is kept: some is gone.
-        let kept = all.len().saturating_sub(rows).min(lines);
+        let kept = (all.len() + held).saturating_sub(rows).min(lines);
         if p.lines > kept && t.printed > (kept + rows) as u64 {
             complete = false;
         }
         if p.lines > 0 && !t.is_live() && t.full_screen {
             complete = false;
         }
-        ReadResult {
+        let fetch = (rows + lines).saturating_sub(all.len()).min(held);
+        let result = ReadResult {
             text: all[start..].join("\n"),
             complete,
             how: if p.lines == 0 { "screen" } else { "history" }.into(),
             why: None,
-        }
+        };
+        (result, before.filter(|_| fetch > 0).map(|b| (b, fetch)))
     };
+    if let Some((before, fetch)) = before {
+        // Disk is read without the lock and off the async runtime; the lines it holds never change.
+        match before.last(fetch).await {
+            Some(stored) => {
+                let (text, whole) = stored::join(&stored, std::mem::take(&mut result.text));
+                result.text = text;
+                result.complete &= whole;
+            }
+            None => result.complete = false,
+        }
+    }
     core.flush_observed().await?;
     Ok(result)
 }

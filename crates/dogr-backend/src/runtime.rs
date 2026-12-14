@@ -2,6 +2,7 @@
 //! terminal, adoption after a restart, and what happens when a program ends.
 
 use crate::api::CoreInfo;
+use crate::history::{Start, Tap};
 use crate::holder_proto::{self as proto, Exit, Goodbye};
 use crate::paths::Paths;
 use crate::paths::{read_state, write_atomic};
@@ -17,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
+mod histories;
 mod holder_log;
 mod holders;
 mod persistence;
@@ -56,6 +58,10 @@ pub struct State {
     pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
     pub screens: HashMap<u32, Screen>,
     pub relays: HashMap<u32, Relay>,
+    /// The stored history of each terminal that has one open, until the terminal is removed.
+    pub histories: HashMap<u32, Arc<crate::history::History>>,
+    /// What feeds a live terminal's history from its screen, until the terminal ends.
+    pub taps: HashMap<u32, crate::history::Tap>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
@@ -400,6 +406,12 @@ impl Core {
         if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
             relay.flush(screen);
         }
+        // The last point where the screen is in memory: what is still on it goes to the history. With no screen
+        // (a terminal not adopted after a restart) or on a second call, there is nothing to store.
+        if let (Some(tap), Some(screen)) = (st.taps.get_mut(&id), st.screens.get_mut(&id)) {
+            tap.finish(screen);
+        }
+        st.taps.remove(&id);
         self.queue_resize_paints(st, id, None);
         for v in st.viewers.remove(&id).unwrap_or_default() {
             v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
@@ -450,6 +462,7 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(self.snapshot_path(id));
+        self.forget_history(st, id);
         crate::api::forget_puts(st, |t| t.terminal == id);
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
         self.save(st);
@@ -610,10 +623,14 @@ impl Core {
                 .filter(|(id, _)| st.reg.terminals.get(*id).is_some_and(|t| t.is_live()))
                 .filter_map(|(id, gate)| Some((*id, gate.snapshot()?)))
                 .collect();
-            let State { screens, relays, .. } = &mut *st;
+            let State { screens, relays, taps, .. } = &mut *st;
             for (id, screen) in screens.iter_mut() {
                 if let Some(relay) = relays.get_mut(id) {
                     relay.flush(screen);
+                }
+                // Every complete line is stored before the snapshot, so the next core resumes after the last one.
+                if let Some(tap) = taps.get_mut(id) {
+                    tap.run(screen, b"");
                 }
                 if let Some(snapshot) = screen.snapshot() {
                     let _ = write_atomic(&self.snapshot_path(*id), &snapshot);
@@ -621,6 +638,7 @@ impl Core {
             }
             self.save(&st);
         }
+        self.settle_histories().await;
         self.registry_writer.flush().await
     }
 
@@ -644,6 +662,7 @@ impl Core {
             }
             self.save(&st);
         }
+        self.settle_histories().await;
         self.flush_saved().await
     }
 }

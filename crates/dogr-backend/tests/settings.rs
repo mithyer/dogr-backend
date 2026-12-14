@@ -27,7 +27,8 @@ fn headless_size_and_history_come_from_config() {
     assert_eq!((rec["cols"].as_u64(), rec["rows"].as_u64()), (Some(100), Some(30)));
     wait_until("output", || s.json(&["read", &t])["text"].as_str().unwrap().contains("line-5999-"));
     let text = s.json(&["read", &t, "--lines", "10000"])["text"].as_str().unwrap().to_string();
-    assert!(!text.contains("line-0-padding"), "history kept past its budget");
+    // `history_mb` is the screen's memory only: lines past it are read back from the stored history.
+    assert!(text.contains("line-0-padding") && text.contains("line-5999-padding"), "stored lines are read back");
 
     config(&s, "headless = \"wide\"\n");
     let (code, err) = s.err(&["run", "--bg", "true"]);

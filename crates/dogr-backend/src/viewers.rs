@@ -197,7 +197,7 @@ impl Core {
         // While a read scrolls the app, its frames are ours alone: viewers get one repaint after.
         let scrolling = st.stitching.contains(&id);
         let instance = st.reg.terminals.get(&id).and_then(|t| t.holder.clone());
-        let State { screens, relays, viewers, holders, output_watch, gates, .. } = st;
+        let State { screens, relays, viewers, holders, output_watch, gates, taps, .. } = st;
         let holder = holders.iter().find(|l| Some(&l.instance) == instance.as_ref());
         let Some(screen) = screens.get_mut(&id) else { return };
         let relay = relays.entry(id).or_default();
@@ -205,8 +205,15 @@ impl Core {
         for viewer in viewers.get(&id).into_iter().flatten().filter(|v| v.recovering) {
             recovery_formats[viewer.paint_slot()] = true;
         }
+        // The history sees the same bytes: in slices, so a burst cannot scroll rows away before they are stored.
         let (out, recovered) = if recovery_formats.contains(&true) {
-            relay.feed_to_ground(screen, bytes, recovery_formats)
+            let fed = relay.feed_to_ground(screen, bytes, recovery_formats);
+            if let Some(tap) = taps.get_mut(&id) {
+                tap.run(screen, bytes);
+            }
+            fed
+        } else if let Some(tap) = taps.get_mut(&id) {
+            (tap.feed(relay, screen, bytes), None)
         } else {
             (relay.feed(screen, bytes), None)
         };

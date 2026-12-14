@@ -137,18 +137,20 @@ fn the_public_record_shows_facts_not_bookkeeping() {
 }
 
 #[test]
-fn a_read_missing_history_says_so() {
+fn a_read_goes_back_through_stored_history_and_a_finished_one_says_what_is_missing() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "seq 1 20000; sleep 100"]);
     wait_text(&s, &t, "20000");
     let full = |lines: &str| s.json(&["read", &t, "--lines", lines]);
     assert_eq!(full("10")["complete"], true, "the last lines are all there");
+    // A live terminal reads back to its first line from the stored history, whatever its screen memory holds.
     let r = full("30000");
-    assert!(!r["text"].as_str().unwrap().starts_with("1\n"), "older lines were dropped");
-    assert_eq!(r["complete"], false, "and the read says so");
+    assert!(r["text"].as_str().unwrap().starts_with("1\n2\n"), "the first lines are there");
+    assert_eq!(r["complete"], true, "nothing is missing");
     s.json(&["kill", &t]);
     wait_finished(&s, &t);
-    assert_eq!(full("30000")["complete"], false, "finished too");
+    // A finished terminal reads from its last screen only (what its stored lines add comes with later phases).
+    assert_eq!(full("30000")["complete"], false, "finished: older lines were dropped, and the read says so");
 }
 
 #[test]

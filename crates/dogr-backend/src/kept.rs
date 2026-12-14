@@ -1,4 +1,5 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
+use crate::history::Start;
 use crate::holder_proto as proto;
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
@@ -155,6 +156,14 @@ impl Core {
             });
             screen.set_xtversion(&identity);
             st.screens.insert(id, screen);
+            // A new process: lines may be missing before its first. Below a restored screen and its banner, which
+            // are display only, nothing is stored again.
+            self.start_history(&mut st, id, if restore_screen { Start::Cursor } else { Start::Top }, true);
+            if !restore_screen && let Some(tap) = st.taps.get_mut(&id) {
+                // The old program's screen is discarded (`restore_screen` off): a read starts at the new one,
+                // as it always did. Its lines stay stored.
+                tap.cut();
+            }
             if !resuming {
                 st.afar_notes.remove(&id);
             }

@@ -184,6 +184,7 @@ async fn start<'a>(
             display.apply(&mut screen);
         }
         st.screens.insert(id, screen);
+        core.begin_history(&mut st, id);
         let resume = crate::resume::Resume::new(&core.paths.state);
         let (env, scope) = terminal_env(core, id, &cwd, env, resume.as_ref());
         let terminal = st.reg.terminals.get_mut(&id).expect("just created");

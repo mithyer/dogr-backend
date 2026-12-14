@@ -74,8 +74,9 @@ layout or a workspace to return to, it does not belong here.
 - Fresh code. Do not copy from Herdr 1
   ([herdrdev/herdr](https://github.com/herdrdev/herdr)). Read it for ideas,
   lessons and edge cases.
-- libghostty-vt comes from fresh upstream Ghostty master, not Herdr's
-  vendored copy.
+- libghostty-vt comes from upstream Ghostty at a `vt-*` release tag (now
+  `vt-1.1.0`), not Herdr's vendored copy. The Zig version must match its
+  `minimum_zig_version` (README, CONTRIBUTING and CI pin it).
 - Status comes only from OSC 7501. No screen detection, no agent registry,
   no vendor-specific logic. This is the one most likely to be helpfully
   added; don't.

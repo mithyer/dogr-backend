@@ -1,6 +1,6 @@
 # dogr-backend Architecture and Migration Plan
 
-> Status: Revised design proposal, rev 6: kept-respawn crash safety, resize and alt-screen checkpoints, per-segment metrics index, search paging, and seam tolerance (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
+> Status: Revised design proposal, rev 7: plain paged search (cancellable locally and remotely), kept respawn after `finish` with the tracked ref inside the active screen, latest-wins resize checkpoints, and core-owned metrics passes (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
 >
 > Naming: "dogr-backend" is the product name of this fork. The crate and binary stay `herdr-core` / `hc`; nothing in this plan renames them.
 
@@ -69,10 +69,10 @@ The design is split by topic. Section numbers are global: the same number points
         │     ├─ terminal.history.metrics  exact total_visual_rows        │
         │     ├─ terminal.history.fetch    RLE styled page slices         │
         │     ├─ terminal.history.copy     cross-page / live copy         │
-        │     ├─ terminal.history.search   cancellable stream search      │
+        │     ├─ terminal.history.search   cancellable paged search       │
         │     └─ terminal.claim_size       explicit PTY controller        │
         └────────────┬──────────────────────────────┬─────────────────────┘
-                     │ per-viewer reflow & RLE      │ streamed matches
+                     │ per-viewer reflow & RLE      │ paged matches
    ┌─────────────────┼──────────────────┬───────────┼────────────┐
    ▼                 ▼                  ▼                        ▼
  [dogr-desktop     [dogr-desktop      [other clients]      [CLI / agents]
@@ -96,4 +96,4 @@ The design is split by topic. Section numbers are global: the same number points
 | **Exact scroll metrics** | **`dogr-backend`** (compute)<br>**`dogr-desktop`** (draw) | Backend keeps a per-segment in-RAM index (`display_cols`, wide-cell bitmaps; LRU by segment under a global RAM cap) and per-`cols` prefix sums; frontend `scrollbar.rs` maps `u64` rows to thumb geometry in `f64` |
 | **Multi-viewer sizing & preemption** | **`dogr-backend`** (arbitrate)<br>**`dogr-desktop`** (adapt & claim) | Decouple focus (`DEC 1004`) from size ownership; change the PTY size only on an explicit `terminal.claim_size`; non-controllers show the controller's grid scaled or panned in Follow mode |
 | **Virtualized viewport & async painting** | **`dogr-desktop`** (`dogr-term`) | Render the live screen in `Follow` mode; keep a sparse anchor-indexed page cache, blank placeholders, anchor selection and link detection in `History` mode |
-| **Disk search, previews & jumping** | **`dogr-backend`** (search)<br>**`dogr-desktop`** (UI) | Search the live screen and `seg_*.text` backwards on blocking workers with cooperative cancellation; stream bounded previews with exact `{seq, byte_start, byte_end}` |
+| **Disk search, previews & jumping** | **`dogr-backend`** (search)<br>**`dogr-desktop`** (UI) | Search the live screen and `seg_*.text` backwards on blocking workers with cooperative cancellation; return bounded pages of previews with exact `{seq, byte_start, byte_end}` |

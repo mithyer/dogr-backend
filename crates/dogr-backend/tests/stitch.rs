@@ -23,7 +23,12 @@ fn session() -> Session {
 
 /// Starts the fake app and waits until it has drawn.
 fn app(s: &Session, flags: &[&str]) -> String {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_tui.py");
+    // Run a copy from the scratch folder, not the repository's file: the script runs inside the core's terminal,
+    // so on macOS its reads count against dogr-backend, and one inside ~/Documents makes macOS ask for Documents
+    // access (once per binary path) and hold the read until someone answers, which fails the test by timeout.
+    let copy = s.root.join("fake_tui.py");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_tui.py"), &copy).unwrap();
+    let script = copy.to_str().unwrap();
     let mut args = vec!["run", "--bg", "python3", script];
     args.extend_from_slice(flags);
     let t = s.json(&args)["address"].as_str().unwrap().to_string();

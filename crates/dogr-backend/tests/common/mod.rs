@@ -87,7 +87,17 @@ impl Session {
     /// Any program with this session's environment (its HOME, XDG dirs, env).
     pub fn program(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut cmd = Command::new(program);
-        cmd.env_clear()
+        // Not the repository folder cargo starts tests in: on macOS the core's launchd job takes the caller's
+        // working directory, and a job inside ~/Documents asks "dogr-backend would like to access files in your
+        // Documents folder" again for every rebuilt binary. A test that needs another folder sets it afterwards.
+        // The folder is called `work` on purpose: the picker matches a typed query against the whole row, folder
+        // name included, and with the session root (`dgrn-test-<pid>-<n>`) as the folder the picker's own row
+        // matched "beta" and was picked instead of terminal `beta`.
+        // TEST:m2.rs[the_picker_takes_text_and_enter_in_one_read, without_a_target_pipes_get_candidates_and_terminals_get_a_picker]
+        let work = self.root.join("work");
+        let _ = std::fs::create_dir_all(&work);
+        cmd.current_dir(&work)
+            .env_clear()
             .env("PATH", isolated_path())
             .env("HOME", &self.root)
             // Without it the core falls back to the account's login shell; zsh in an empty HOME waits in its new-user menu.

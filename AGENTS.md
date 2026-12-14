@@ -87,6 +87,12 @@ layout or a workspace to return to, it does not belong here.
 - Tests and smokes run in isolated sessions (`DGRN_SESSION`) with scratch XDG
   paths under `/var/tmp`. Never touch the machine's real core, Herdr, or its
   running agents. Clean up scratch data.
+- On macOS a core (or any program it keeps alive) started with its working
+  directory inside `~/Documents`, `~/Desktop` or `~/Downloads` makes macOS ask
+  "dogr-backend would like to access files in your Documents folder", and asks
+  again for every rebuilt binary. Tests avoid it: `Session::program` in
+  `crates/dogr-backend/tests/common/mod.rs` runs everything in `<root>/work`.
+  Keep that, and start any hand-run core from `/var/tmp` or your home folder.
 - `just install` replaces the installed binary and restarts core. Running terminals are kept. It restarts through `scripts/restart-core.sh`, so a core it has to start inherits only the login variables that script lists, not the rest of your shell's. Never run a bare `dgrn server start` or an autostarting `dgrn` command from an agent shell when no core is running: that core, and every terminal it opens, takes your env.
 - Real-agent smokes (Claude Code with haiku, Pi with a cheap model) cost
   money. Ask before running them.

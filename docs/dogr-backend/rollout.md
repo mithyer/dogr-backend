@@ -23,7 +23,7 @@ Kitty graphics keep working on the live screen; archiving them inside scrolled-o
 
 ## 9. Phased Implementation Plan
 
-Each phase starts with the tests in its last column (the repository is test-first) and ends with `just check` passing. Every phase is a separate pull request to `master`.
+Each phase starts with the tests in its last column (the repository is test-first) and ends with `just check` passing. Every phase is a separate branch, merged into `master` once `just check` passes (no pull request).
 
 | Phase | Deliverables | Tests written first |
 | --- | --- | --- |

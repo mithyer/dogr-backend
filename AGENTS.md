@@ -202,9 +202,10 @@ docs (`sh scripts/docs.sh --write`), then run `just check`.
 
 ## Contributing
 
-Work on a branch and open a pull request to `master`. CI must pass and the
-maintainer approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only the maintainer releases (a `v*` tag).
+Work on a branch and merge it into `master` yourself once `just check` passes.
+This fork takes no pull requests and needs no approval. Commit messages: lowercase
+conventional commits, single line, no AI co-author lines. Only the maintainer
+releases (a `v*` tag).
 CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
 (`### New` / `### Fixed`), written at release time from the commits since the
 last tag; `just release-prepare` refuses without it. One line per change, in

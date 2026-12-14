@@ -4,6 +4,7 @@
 //! The extractor calls [`History::push`] from inside the core lock, so nothing here waits for the disk: a full buffer
 //! drops lines before they get a `seq` instead. All disk work happens on the writer thread.
 
+use super::ckpt::{self, Ckpt, Kind, Slot};
 use super::store::{self, Store};
 use super::{BATCH_BYTES, BATCH_LINES, BUFFER_CAP, DISK_BYTES, Line, MIN_SEGMENT_BYTES, SEGMENT_BYTES, Stored, flags};
 use std::collections::VecDeque;
@@ -93,6 +94,10 @@ struct Inner {
     /// Reads show nothing below this seq: the terminal cleared its scrollback, or a new program replaced the old
     /// one. Kept in the `cut` file, so a restart does not bring the old lines back.
     cut: u64,
+    /// The checkpoint the core handed over and the writer has not written yet (`ckpt.rs`).
+    slot: Slot,
+    /// The checkpoint file is stale and the writer must delete it before anything else.
+    unlink: bool,
 }
 
 struct Shared {
@@ -156,6 +161,8 @@ impl History {
                 last_push: Instant::now(),
                 discard: false,
                 cut: cut.min(next),
+                slot: Slot::default(),
+                unlink: false,
             }),
             progress: Condvar::new(),
             writes: Default::default(),
@@ -283,6 +290,38 @@ impl History {
         }
     }
 
+    /// Hand a checkpoint of the screen to the writer, without waiting for the disk. The lines exported so far are
+    /// sealed and counted in the checkpoint, and the writer writes it once they are on disk (an epoch checkpoint
+    /// even holds back the lines after it, a resize one waits for the resizing to stop). Only the newest waiting
+    /// checkpoint is kept.
+    ///
+    /// * `ckpt` - the screen payload and where it sits; its `committed_next_seq` is set here.
+    /// * `kind` - why it was taken, which decides when it is written.
+    // TEST: history/ckpt/tests.rs[a_checkpoint_is_written_after_the_lines_it_counts, an_epoch_checkpoint_is_on_disk_before_the_first_line_of_its_epoch, a_resize_drag_writes_one_checkpoint_after_it_stops]
+    pub fn checkpoint(&self, mut ckpt: Ckpt, kind: Kind) {
+        let mut inner = self.shared.lock();
+        if inner.discard {
+            return;
+        }
+        // The checkpoint says every line below `next_seq` is exported: they must all reach the writer.
+        seal(&mut inner, true);
+        ckpt.committed_next_seq = inner.next_seq;
+        inner.slot.offer(ckpt, kind, Instant::now());
+        drop(inner);
+        self.tx.send(Msg::Wake).ok();
+    }
+
+    /// The terminal's screen no longer matches the stored checkpoint (the terminal ended or starts over): drop the
+    /// waiting one and have the writer delete the file.
+    // TEST: history/ckpt/tests.rs[resetting_removes_the_file_and_drops_a_waiting_checkpoint]
+    pub fn reset_checkpoint(&self) {
+        let mut inner = self.shared.lock();
+        inner.slot.clear();
+        inner.unlink = true;
+        drop(inner);
+        self.tx.send(Msg::Wake).ok();
+    }
+
     /// False while the disk is failing or lines were dropped and not yet marked by a later line.
     pub fn healthy(&self) -> bool {
         let inner = self.shared.lock();
@@ -388,30 +427,49 @@ fn seal(inner: &mut Inner, sync: bool) -> bool {
     true
 }
 
-/// The writer thread: writes sealed batches in order, merging a backlog into one call, and retries a failure with
-/// a doubling wait.
+/// The writer thread: writes sealed batches in order, merging a backlog into one call, then the checkpoint when it is
+/// due, and retries a failure with a doubling wait.
 fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
     let mut delay = shared.opts.retry_first;
+    // A checkpoint was just written: the lines it held back may be written now, so go round without waiting.
+    let mut again = false;
     loop {
-        let failing = shared.lock().failing;
-        let msg = if failing { rx.recv_timeout(delay) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let (failing, deadline) = {
+            let inner = shared.lock();
+            (inner.failing, inner.slot.deadline())
+        };
+        let msg = if std::mem::take(&mut again) {
+            Ok(Msg::Wake)
+        } else {
+            // Wait for a message, but no longer than the next retry of a failed write or a checkpoint's time.
+            let until_deadline = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            match [failing.then_some(delay), until_deadline].into_iter().flatten().min() {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            }
+        };
         let stop = matches!(msg, Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected));
         // The sealed deque, not the message, says what is left to write.
-        let batches: Vec<Arc<Batch>> = {
-            let inner = shared.lock();
+        let (batches, gate, unlink) = {
+            let mut inner = shared.lock();
             if inner.discard {
                 drop(inner);
                 std::fs::remove_dir_all(&shared.dir).ok();
                 return;
             }
-            inner.sealed.iter().cloned().collect()
+            let batches: Vec<Arc<Batch>> = inner.sealed.iter().cloned().collect();
+            (batches, inner.slot.gate(), std::mem::take(&mut inner.unlink))
         };
+        if unlink {
+            ckpt::remove(&shared.dir);
+        }
         if let Ok(Msg::Evict(seq)) = msg {
             report(&shared.dir, store.evict_before(seq));
             shared.lock().starts = store.starts().to_vec();
         }
+        let mut lines_ok = None;
         if !batches.is_empty() {
-            let result = write_batches(&mut store, &batches, shared.opts.disk_bytes, &shared.dir);
+            let result = write_batches(&mut store, &batches, gate, shared.opts.disk_bytes, &shared.dir);
             shared.writes.store(store.writes, std::sync::atomic::Ordering::Relaxed);
             let mut inner = shared.lock();
             // Pop the batches that are wholly on disk; a half-written one stays and is resumed.
@@ -425,7 +483,26 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
             inner.disk_next_seq = store.next_seq();
             inner.starts = store.starts().to_vec();
             inner.failing = result.is_err();
-            delay = if result.is_ok() { shared.opts.retry_first } else { (delay * 2).min(shared.opts.retry_max) };
+            shared.progress.notify_all();
+            lines_ok = Some(result.is_ok());
+        }
+        // The checkpoint goes after the lines it counts, which must be durable before it says they exist. It is
+        // copied out of the slot and only released once written, so a failed write is tried again.
+        let due = shared.lock().slot.due(Instant::now(), store.next_seq());
+        let mut ckpt_ok = None;
+        if let Some((generation, ckpt)) = due {
+            let result = store.sync().and_then(|()| ckpt::write(&shared.dir, &ckpt));
+            if result.is_ok() {
+                shared.lock().slot.done(generation);
+                again = true;
+            }
+            ckpt_ok = Some(result.is_ok());
+        }
+        if lines_ok.is_some() || ckpt_ok.is_some() {
+            let ok = lines_ok.unwrap_or(true) && ckpt_ok.unwrap_or(true);
+            let mut inner = shared.lock();
+            inner.failing = !ok;
+            delay = if ok { shared.opts.retry_first } else { (delay * 2).min(shared.opts.retry_max) };
             shared.progress.notify_all();
         }
         if stop {
@@ -449,14 +526,22 @@ fn report(dir: &Path, result: io::Result<()>) {
 /// Append the batches to the store, skipping lines an earlier, half-failed attempt already wrote, then delete the
 /// oldest segments past the terminal's limit.
 ///
+/// * `gate` - write no line at or after this seq (an epoch checkpoint comes first).
 /// * `disk_bytes` - the terminal's disk limit.
 /// * `dir` - the history folder, for the message when deleting fails.
-fn write_batches(store: &mut Store, batches: &[Arc<Batch>], disk_bytes: u64, dir: &Path) -> io::Result<()> {
+fn write_batches(
+    store: &mut Store,
+    batches: &[Arc<Batch>],
+    gate: Option<u64>,
+    disk_bytes: u64,
+    dir: &Path,
+) -> io::Result<()> {
     let have = store.next_seq();
+    let end = gate.unwrap_or(u64::MAX);
     let lines: Vec<&Line> = batches
         .iter()
         .flat_map(|b| b.lines.iter().enumerate().map(|(i, l)| (b.first_seq + i as u64, l)))
-        .filter(|(seq, _)| *seq >= have)
+        .filter(|(seq, _)| (have..end).contains(seq))
         .map(|(_, l)| l)
         .collect();
     store.append(&lines)?;

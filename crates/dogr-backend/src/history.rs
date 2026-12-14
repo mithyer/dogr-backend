@@ -5,6 +5,7 @@
 //! buffer as one list, so a line is readable before it is on disk. The design is in `docs/dogr-backend/storage.md`.
 
 mod buffer;
+pub mod ckpt;
 pub mod extract;
 pub mod limits;
 pub mod line;

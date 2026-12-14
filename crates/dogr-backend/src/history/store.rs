@@ -19,9 +19,11 @@ const VERSION: u16 = 1;
 const KIND_IDX: u8 = 1;
 const KIND_TEXT: u8 = 2;
 const KIND_STYLE: u8 = 3;
+/// The `ckpt` file of a folder (`ckpt.rs`) carries the same header.
+pub(super) const KIND_CKPT: u8 = 4;
 
 /// `magic`, `kind`, a reserved byte, `version: u16`, `start_seq: u64`.
-fn header(kind: u8, start_seq: u64) -> [u8; HEADER_LEN as usize] {
+pub(super) fn header(kind: u8, start_seq: u64) -> [u8; HEADER_LEN as usize] {
     let mut h = [0u8; HEADER_LEN as usize];
     h[..4].copy_from_slice(&MAGIC);
     h[4] = kind;

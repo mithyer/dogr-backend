@@ -27,10 +27,10 @@ pub struct Config {
     pub headless: Option<String>,
     /// Scrollback kept per live terminal, in MB (default 5).
     pub history_mb: Option<f64>,
-    /// Disk one terminal's stored history may take, in MB; the oldest part is deleted past it (default 256).
+    /// Disk one terminal's stored history may take, in MB; the oldest part is deleted past it (default 64).
     /// `0` stores no history for terminals started or adopted afterwards.
     pub history_disk_mb: Option<f64>,
-    /// Disk all terminals' stored histories may take together, in MB (default 4096). Past it the oldest history of
+    /// Disk all terminals' stored histories may take together, in MB (default 1024). Past it the oldest history of
     /// finished terminals goes first, then of running ones; each terminal keeps its newest segment.
     pub history_disk_total_mb: Option<f64>,
     /// After a kept program is lost, show its last saved screen above its replacement (default off).
@@ -178,11 +178,11 @@ mod tests {
     #[test]
     fn history_disk_limits_default_and_take_megabytes() {
         let none = Config::default();
-        assert_eq!((none.history_disk_bytes(), none.history_disk_total_bytes()), (256 << 20, 4096 << 20));
+        assert_eq!((none.history_disk_bytes(), none.history_disk_total_bytes()), (64 << 20, 1024 << 20));
         let c: Config = toml::from_str("history_disk_mb = 0.5\nhistory_disk_total_mb = 0").unwrap();
         assert_eq!((c.history_disk_bytes(), c.history_disk_total_bytes()), (512 << 10, 0));
         let c: Config = toml::from_str("history_disk_mb = -3\nhistory_disk_total_mb = nan").unwrap();
-        assert_eq!((c.history_disk_bytes(), c.history_disk_total_bytes()), (0, 4096 << 20));
+        assert_eq!((c.history_disk_bytes(), c.history_disk_total_bytes()), (0, 1024 << 20));
     }
 
     #[test]

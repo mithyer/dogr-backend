@@ -119,8 +119,8 @@ History keeps terminal output on disk beyond the life of the terminal, including
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `history_disk_mb` (per terminal) | 256 | Oldest whole segments are evicted past this size, checked after every write; `0` turns history off for that terminal |
-| `history_disk_total_mb` (all terminals) | 4096 | Past this size, the oldest segments of finished terminals go first (the least recently written first), then of live ones; checked every 15 seconds |
+| `history_disk_mb` (per terminal) | 64 | Oldest whole segments are evicted past this size, checked after every write; `0` turns history off for that terminal |
+| `history_disk_total_mb` (all terminals) | 1024 | Past this size, the oldest segments of finished terminals go first (the least recently written first), then of live ones; checked every 15 seconds |
 | Write buffer (open and sealed batches) | 8 MiB of encoded lines per terminal | If the writer cannot keep up (slow disk) or keeps failing (disk full, permission), the buffer fills. The core never waits: new lines that cannot be buffered are dropped **before** they get a `seq`, the next line that fits is flagged `GAP_BEFORE`, and `metrics.state` reports `"gap"` until writes succeed again |
 
 Both limits delete whole segments only, and the newest segment of every terminal always stays, so a limit is met to within one segment. Segments are a quarter of `history_disk_mb`, between 1 and 16 MiB, so a small limit keeps small segments. `history_disk_total_mb = 0` is taken literally: every terminal keeps only its newest segment. A limit is read when a terminal's history is first opened, so changing `history_disk_mb` reaches running terminals after a core restart; a finished terminal is trimmed by the total limit only. `security.md` describes the directory, the limits, and that `terminal.rm` deletes the history.

@@ -41,9 +41,9 @@ pub const SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 /// The smallest segment a small disk limit shrinks segments to (`Options::limited`).
 pub const MIN_SEGMENT_BYTES: u64 = 1024 * 1024;
 /// The most disk one terminal's history may take unless `history_disk_mb` says otherwise.
-pub const DISK_BYTES: u64 = 256 * 1024 * 1024;
+pub const DISK_BYTES: u64 = 64 * 1024 * 1024;
 /// The most disk all terminals' histories together may take unless `history_disk_total_mb` says otherwise.
-pub const DISK_TOTAL_BYTES: u64 = 4096 * 1024 * 1024;
+pub const DISK_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// One logical line, encoded and ready to store. The store does not look inside `style`.
 pub struct Line {

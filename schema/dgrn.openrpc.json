@@ -8,10 +8,14 @@
             "type": "boolean"
           },
           "channel": {
-            "description": "Stream channel: first paint, then live bytes. Send keys as DATA on it;\nRESIZE, FOCUS, FACTS, CREDIT and CLOSE frames control it.",
+            "description": "Stream channel: first paint, then live bytes. Send keys as DATA on it;\nRESIZE, FOCUS, FACTS, CLAIM, CREDIT and CLOSE frames control it.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "explicit_size_claim": {
+            "description": "The entire attach path honors `explicit_size_claim`: only typing and CLAIM (kind 8) take the size.",
+            "type": "boolean"
           },
           "resize_notifications": {
             "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the observer must track size changes separately.",
@@ -30,7 +34,8 @@
           "terminal",
           "resize_notifications",
           "automatic_input",
-          "size_control"
+          "size_control",
+          "explicit_size_claim"
         ],
         "type": "object"
       },
@@ -3598,6 +3603,16 @@
               "fg": null
             },
             "description": "The viewer's own colors and cell size, used to answer display queries."
+          }
+        },
+        {
+          "description": "With `size_control`: only typing and a CLAIM frame (kind 8) take the size; attaching, focusing and resizing never do.",
+          "name": "explicit_size_claim",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "With `size_control`: only typing and a CLAIM frame (kind 8) take the size; attaching, focusing and resizing never do.",
+            "type": "boolean"
           }
         },
         {

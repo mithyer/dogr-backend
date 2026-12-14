@@ -490,6 +490,11 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub size_control: bool,
+    /// With `size_control`: only typing and a CLAIM frame (kind 8) take the size; attaching, focusing and resizing never do.
+    // TEST: tests/explicit_size.rs[only_a_negotiated_viewer_can_ask_and_the_core_says_what_it_did]
+    #[arg(skip)]
+    #[serde(default)]
+    pub explicit_size_claim: bool,
     /// Scrollback lines to show first (main screen only).
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
@@ -516,7 +521,7 @@ pub struct AttachParams {
 #[derive(Serialize, JsonSchema)]
 pub struct AttachResult {
     /// Stream channel: first paint, then live bytes. Send keys as DATA on it;
-    /// RESIZE, FOCUS, FACTS, CREDIT and CLOSE frames control it.
+    /// RESIZE, FOCUS, FACTS, CLAIM, CREDIT and CLOSE frames control it.
     pub channel: u32,
     pub terminal: Public,
     /// True only when the entire path sends RESIZE before replacement paints.
@@ -526,6 +531,8 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// The entire attach path supports ordered SIZE_CONTROL (kind 7).
     pub size_control: bool,
+    /// The entire attach path honors `explicit_size_claim`: only typing and CLAIM (kind 8) take the size.
+    pub explicit_size_claim: bool,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]

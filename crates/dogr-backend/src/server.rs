@@ -549,6 +549,7 @@ async fn read_frames(
                 core.viewer_resize(conn, ch, u16_at(&payload, 0), u16_at(&payload, 2))
             }
             (ch, wire::FOCUS) => core.viewer_focus(conn, ch, payload.first() == Some(&1)),
+            (ch, wire::CLAIM) => core.viewer_claim(conn, ch),
             (ch, wire::FACTS) => {
                 if let Ok(facts) = serde_json::from_slice(&payload) {
                     core.viewer_facts(conn, ch, facts);

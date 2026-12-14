@@ -23,6 +23,9 @@ pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
 /// Core → viewer: u16 LE cols, u16 LE rows, flags (bit 0: this viewer leads).
 pub const SIZE_CONTROL: u8 = 7;
+/// Viewer → core, no payload: take the terminal's size now, at the grid the viewer last reported.
+/// Only a core that lists `explicit_size_claim` in `hello` knows it; others skip the frame.
+pub const CLAIM: u8 = 8;
 
 /// Credit a stream starts with before the viewer acknowledges anything.
 pub const WINDOW: usize = 256 * 1024;

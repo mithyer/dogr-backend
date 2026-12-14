@@ -22,7 +22,7 @@
 
 ### 5.3 Remote Machines (SSH / P2P) and Backwards Compatibility
 
-- **Remote routing**: Add `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy`, `terminal.history.search`, and `terminal.claim_size` to `ON_A_TERMINAL` in `crates/dogr-backend/src/remote/route.rs`.
+- **Remote routing**: Add `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy` and `terminal.history.search` to `ON_A_TERMINAL` in `crates/dogr-backend/src/remote/route.rs`.
 - **Remote cancellation already works for plain calls**: a remote-routed call selects on `request_cancelled()` (`remote.rs:175`, `remote/route.rs:394`), and dropping it drops the `Asked` guard, which sends `$/cancelRequest` to the other machine. Making the history methods `Cooperative` is therefore enough for typing in a remote terminal's Find panel to stop the disk scan on the remote host; Phase 3 adds a test for it instead of new forwarding code.
 - **Per-target capability negotiation**:
   - Advertise new capabilities in `FEATURES` (`crates/dogr-backend/src/api.rs`), e.g., `"paged_history"`, `"disk_search"`, `"explicit_size_claim"`.
@@ -44,15 +44,17 @@
   - **Known tolerance**: `scroll_up` is relative to the tail at the moment the server answers. If the program prints `d` more rows during the round trip, the viewport lands `d` rows lower than where the user stopped, once; after that the anchor is fixed and nothing moves. The client keeps rendering `Follow` until the response arrives, so there is no blank frame. An exact seam would need a `seq` stamp inside the raw attach stream, which stays unmodified in v1 (open question [1](rollout.md#10-open-questions-and-non-goals)).
 - Not in v1: a server-rendered live tail at the viewer's own `cols` for non-controllers (section [10](rollout.md#10-open-questions-and-non-goals)).
 
-### 6.2 Decoupled Focus vs. Explicit Controller Preemption (`terminal.claim_size`)
+### 6.2 Decoupled Focus vs. Explicit Controller Preemption (`CLAIM` frame)
 
 1. **History viewing (zero preemption)**:
    - Every frontend passes its own `(cols, rows)` to `terminal.history.metrics` and `terminal.history.fetch`. Wide panes (140 cols), narrow splits (60 cols), and mobile views (45 cols) browse history concurrently without disturbing each other. This independence is for `History` mode only; `Follow` mode always shows the PTY grid (section [6.1](#61-hybrid-live-stream-follow-and-unified-history-history)).
 2. **Decouple `wire::FOCUS` from size ownership**:
    - Keep sending `wire::FOCUS` frames so programs with `DEC 1004` enabled still receive `\x1b[I` / `\x1b[O`.
-   - On the backend (`viewers.rs`), when a viewer attaches with explicit size control enabled, **neither `attach` (if a leader already exists), nor `viewer_focus`, nor non-leader `viewer_resize` steals leadership**.
+   - On the backend (`viewers.rs`), when a viewer attaches with `size_control` and the opt-in `explicit_size_claim` (the result echoes `explicit_size_claim: true` only if the whole path, relays included, honors it), **neither `attach` (if a leader already exists), nor `viewer_focus`, nor non-leader `viewer_resize` steals leadership**.
    - On the frontend (`attached_io.rs`, `view.rs`), stop claiming size in `on_focus(true, true)` (`OnFocus::Claim`) and stop calling `take_size()` on bare mouse clicks/selection drags.
-3. **Explicit preemption trigger (`terminal.claim_size`)**:
+3. **Explicit preemption trigger (`CLAIM` frame)**:
+   - The claim is a **wire frame**, not an RPC: `wire::CLAIM` (kind 8, empty payload) sent on the viewer's attach channel. An RPC would need the viewer's channel number, which differs between the front core and a far core; a frame rides the same relay as `RESIZE` and needs no new `ON_A_TERMINAL` entry. A core that predates it ignores the unknown frame, so a client checks `hello.features` for `explicit_size_claim` first.
+   - The viewer takes the size at the grid it last reported (`RESIZE`). After a relay line drops, a reconnect sends `CLAIM` instead of `RESIZE` for explicit viewers, and only typing or `CLAIM` count as the activity that decides who reclaims the size.
    - A viewer preempts PTY ownership **only on deliberate interactive intent**: typing keyboard input (excluding copy/find/scroll shortcuts), clicking an explicit "Take Control" banner/button, or invoking a dedicated shortcut.
    - Preempting updates the OS PTY `(cols, rows)` and binds `Display` facts (`fg`/`bg`/`cursor`/`cell`) and OSC 10/11/12 / mode 2031/2048 query ownership to the new controller. If the controller detaches, `Display` ownership reassigns cleanly without resizing the PTY until another viewer claims it.
 4. **Graceful non-controller full-screen adaptation**:

@@ -35,6 +35,8 @@ pub struct Viewer {
     pub observe: bool,
     resize_notifications: bool,
     size_control: bool,
+    /// Never gains the size by attaching, focusing or resizing: only typing or CLAIM does (`size_control` only).
+    explicit_size_claim: bool,
     leads: bool,
     repaint_pending: bool,
     size: (u16, u16),
@@ -89,6 +91,8 @@ pub struct AttachRequest {
     pub observe: bool,
     pub resize_notifications: bool,
     pub size_control: bool,
+    /// Already reduced to what the core honors: only ever set together with `size_control`.
+    pub explicit_size_claim: bool,
     pub history: usize,
     pub size: (u16, u16),
     pub display: Display,
@@ -111,11 +115,18 @@ impl Core {
         }
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
+        let led = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| v.leads));
+        // A grid worth taking while nobody leads: never set, or the one this viewer already has.
+        let fits =
+            || (!st.reg.terminals[&id].sized && req.size.0 > 0 && req.size.1 > 0) || req.size == st.screens[&id].size();
+        // An explicit viewer never takes the size from a leader, even when it is not resumed.
+        // TEST: tests/explicit_size.rs[attaching_focusing_and_resizing_leave_the_size_to_the_leader]
         let claim = !req.observe
-            && (!req.resumed
-                || (!st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| v.leads))
-                    && ((!st.reg.terminals[&id].sized && req.size.0 > 0 && req.size.1 > 0)
-                        || req.size == st.screens[&id].size())));
+            && if req.explicit_size_claim {
+                !led && (!req.resumed || fits())
+            } else {
+                !req.resumed || (!led && fits())
+            };
         let viewers = st.viewers.entry(id).or_default();
         let index = viewers.len();
         viewers.push(Viewer {
@@ -124,6 +135,7 @@ impl Core {
             observe: req.observe,
             resize_notifications: req.observe && req.resize_notifications && !req.size_control,
             size_control: req.size_control,
+            explicit_size_claim: req.explicit_size_claim,
             leads: false,
             repaint_pending: false,
             size: req.size,
@@ -342,13 +354,26 @@ impl Core {
         })
     }
 
-    /// Typing, resizing or focusing makes a viewer the one whose size and colors count.
-    fn touch(&self, st: &mut State, conn: &Arc<Conn>, channel: u32, f: impl FnOnce(&mut Viewer)) -> Option<u32> {
+    /// Resizing or focusing makes a viewer the one whose size and colors count, unless it asked for explicit claims:
+    /// then only `claims` (a CLAIM frame) does, and a viewer that already leads keeps applying its own changes.
+    /// Returns the terminal when the viewer is not an observer.
+    // TEST: tests/explicit_size.rs[attaching_focusing_and_resizing_leave_the_size_to_the_leader]
+    fn touch(
+        &self,
+        st: &mut State,
+        conn: &Arc<Conn>,
+        channel: u32,
+        claims: bool,
+        f: impl FnOnce(&mut Viewer),
+    ) -> Option<u32> {
         let (id, index, v) = Self::viewer(st, conn, channel)?;
         if v.observe {
             return None;
         }
         f(v);
+        if v.explicit_size_claim && !v.leads && !claims {
+            return Some(id);
+        }
         self.apply_size(st, id, index);
         Some(id)
     }
@@ -396,8 +421,14 @@ impl Core {
 
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {
         if cols > 0 && rows > 0 {
-            self.touch(&mut self.lock(), conn, channel, |v| v.size = (cols, rows));
+            self.touch(&mut self.lock(), conn, channel, false, |v| v.size = (cols, rows));
         }
+    }
+
+    /// CLAIM frame: the viewer takes the size now, at the grid it last reported.
+    // TEST: tests/explicit_size.rs[typing_and_the_claim_frame_take_the_size]
+    pub fn viewer_claim(&self, conn: &Arc<Conn>, channel: u32) {
+        self.touch(&mut self.lock(), conn, channel, true, |_| {});
     }
 
     pub(crate) fn viewer_facts(&self, conn: &Arc<Conn>, channel: u32, facts: Facts) {
@@ -422,7 +453,7 @@ impl Core {
     pub fn viewer_focus(&self, conn: &Arc<Conn>, channel: u32, focused: bool) {
         let mut st = self.lock();
         let id = if focused {
-            self.touch(&mut st, conn, channel, |_| {})
+            self.touch(&mut st, conn, channel, false, |_| {})
         } else {
             Self::viewer(&mut st, conn, channel).filter(|(_, _, v)| !v.observe).map(|(id, _, _)| id)
         };

@@ -114,6 +114,12 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
 }
 
 fn resend_size(viewer: &Relayed) {
+    // A RESIZE claims nothing for an explicit viewer there: ask for the size outright (it knows the grid already).
+    // TEST: tests/explicit_size.rs[the_same_rules_hold_across_a_relay_and_after_the_line_comes_back]
+    if viewer.params["explicit_size_claim"] == true {
+        let _ = viewer.line.frames.send(wire::encode(viewer.there, wire::CLAIM, b""));
+        return;
+    }
     let cols = viewer.params["cols"].as_u64().unwrap_or_default() as u16;
     let rows = viewer.params["rows"].as_u64().unwrap_or_default() as u16;
     let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
@@ -132,7 +138,7 @@ pub(super) fn automatic_input(line: &Line, reply: &Value) -> bool {
 }
 
 pub(super) fn negotiate_size(line: &Line, params: &mut Value) {
-    for feature in ["size_control", "resize_notifications"] {
+    for feature in ["size_control", "resize_notifications", "explicit_size_claim"] {
         if params[feature] == true && !line.features.iter().any(|f| f == feature) {
             params[feature] = false.into();
         }
@@ -159,6 +165,9 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
             let size_control = params["size_control"] == true && r["size_control"] == true;
             r["size_control"] = size_control.into();
             params["size_control"] = size_control.into();
+            let explicit = size_control && params["explicit_size_claim"] == true && r["explicit_size_claim"] == true;
+            r["explicit_size_claim"] = explicit.into();
+            params["explicit_size_claim"] = explicit.into();
             let automatic_input = automatic_input(&line, &r);
             r["automatic_input"] = automatic_input.into();
             let viewer = Relayed {
@@ -209,10 +218,13 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
         _ => None,
     }
     .filter(|&(cols, rows)| cols > 0 && rows > 0);
+    // Human activity decides who reclaims a size after the line drops. For an explicit viewer only typing and CLAIM
+    // claim anything there; focus and resizes do not count.
+    let explicit = r.params["explicit_size_claim"] == true;
     if r.params["observe"] != true
         && (kind == wire::DATA && !payload.is_empty()
-            || resize.is_some()
-            || (kind == wire::FOCUS && payload.first() == Some(&1)))
+            || kind == wire::CLAIM
+            || !explicit && (resize.is_some() || (kind == wire::FOCUS && payload.first() == Some(&1))))
     {
         r.active_at = Instant::now();
         if r.size_pending && resize.is_none() {

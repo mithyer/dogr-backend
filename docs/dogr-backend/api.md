@@ -60,7 +60,7 @@ Instead, `terminal.history.fetch` returns **RLE styled spans** with per-response
 
 ### 4.3 Core History Endpoints (`terminal.history.*`)
 
-All history methods live under `terminal.*` to match `dogr-backend`'s namespace, CLI generation, OpenRPC schema (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`) and remote routing (`ON_A_TERMINAL`). Handlers and types go into new files (`api/history.rs`, `api/history_types.rs`), because `api.rs` (45.8 KB) is close to the 48 KB cap.
+All history methods live under `terminal.*` to match `dogr-backend`'s namespace, CLI generation, OpenRPC schema (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`) and remote routing (`ON_A_TERMINAL`). Handlers and types go into new files (`api/history.rs`, `api/history_types.rs`), because `api.rs` (46.0 KB) is close to the 48 KB cap.
 
 #### 1) `terminal.history.metrics` (Exact Scrollbar Region Calculation)
 

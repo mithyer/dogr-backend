@@ -122,3 +122,5 @@ History keeps terminal output on disk beyond the life of the terminal, including
 | Write buffer (open and sealed batches) | 8 MiB of encoded lines per terminal | If the writer cannot keep up (slow disk) or keeps failing (disk full, permission), the buffer fills. The core never waits: new lines that cannot be buffered are dropped **before** they get a `seq`, the next line that fits is flagged `GAP_BEFORE`, and `metrics.state` reports `"gap"` until writes succeed again |
 
 `security.md` must describe the new directory, the limits, and that `terminal.rm` deletes the history.
+
+The history lives only in `dogr-backend`'s own state folder. An installed upstream `herdr-core` keeps its state elsewhere and writes no history, so these limits never count it and `terminal.rm` never touches it.

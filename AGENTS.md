@@ -23,6 +23,9 @@ launchd names are `dogr-backend` / `dgrn`. Never add an `HC_*` variable or a
 cloud (ALPN, invite and header names, `*.herdr.dev` hosts) keeps its old names
 on purpose. `dgrn update` has no default release service (`DGRN_RELEASES_URL`);
 the upstream one would install herdr-core over this program.
+To take upstream changes, do not `git merge upstream/master`: follow the
+"Upstream sync" recipe in `docs/dogr-backend/rollout.md`. `scripts/rebrand.py`
+only renames; every other decision is a normal commit on master.
 
 `dgrn --skill` prints the manual in `crates/dogr-backend/src/SKILL.md`. The
 installable skill is the short stub in `skills/dogr-backend/SKILL.md`: it says

@@ -30,7 +30,7 @@ Instead, `terminal.history.fetch` returns **RLE styled spans** with per-response
 {
   "styles": [
     { "fg": "default", "bg": null, "flags": 0 },
-    { "fg": { "ansi": 1 }, "bg": null, "flags": 1 },
+    { "fg": { "ansi": 1 }, "bg": null, "flags": 1, "uc": { "ansi": 1 } },
     { "fg": { "rgb": [152, 195, 121] }, "bg": null, "flags": 0 }
   ],
   "links": [
@@ -53,7 +53,7 @@ Instead, `terminal.history.fetch` returns **RLE styled spans** with per-response
 ```
 
 - Payload shrinks by **20–50×** compared to cell-by-cell JSON.
-- Frontends resolve `default` / `ansi(0..255)` / `rgb` against their own active `Theme` (`palette16`, `minimum_contrast`), so light and dark windows viewing the same terminal render accurately and re-theme instantaneously.
+- Frontends resolve `default` / `ansi(0..255)` / `rgb` against their own active `Theme` (`palette16`, `minimum_contrast`), so light and dark windows viewing the same terminal render accurately and re-theme instantaneously. Optional `uc` carries SGR 58 underline color (omitted when null/default) so colored diagnostics (e.g., curly underlines) survive scrollback.
 - Runs map directly into `dogr-term`'s `vt::Cell` vectors and `paint.rs`'s `RunKey` batching.
 - `cells` is the number of display cells the row uses, so a client can check its own width computation against the backend's.
 - The 20–50× figure is against per-cell JSON. Against raw ANSI text the sizes are comparable. ANSI text, parsed by the client's own `libghostty-vt`, was considered as the wire format: it needs no new schema or decoder, but it loses style deduplication and needs a side array for each row's `(seq, sub_wrap)`. RLE stays for now; revisit it if the span decoder grows beyond a few hundred lines.
@@ -67,12 +67,12 @@ All history methods live under `terminal.*` to match `herdr-core`'s namespace, C
 - **Request**: `{ "terminal", "cols": u16, "rows": u16 }`
 - **Why naive `ceil(display_cols / cols)` fails**: a wide character (CJK/Emoji, width 2) cannot be split across a row boundary. Five CJK characters (`display_cols = 10`) at `cols = 5` wrap into **3 visual rows** (`你好_`, `啊世_`, `界`), not `ceil(10 / 5) = 2`. Over tens of thousands of lines the drift breaks scrollbar positioning and `around(visual_row)` jumps. The wrap rule is libghostty's: a wide character that does not fit in the last column moves to the next row and leaves that cell empty.
 - **Exact computation from RAM** (no block pruning: the longest line in 1,024 lines almost always exceeds `cols`, so pruning rarely helps):
-  1. **In-RAM index per terminal**: `display_cols: Vec<u32>` (4 B/line, about 4 MB per 1M lines), a `HAS_WIDE` bit per line, and for each wide line a cell-width bitmap (1 bit per display cell, about `display_cols / 8` bytes). It is built lazily from `.idx` and `.style` on the first metrics call after startup, extended on every commit, and bounded by the disk budget.
-  2. **Line height at width `C`**: `display_cols <= C` is `1`; a line without wide cells is `ceil(display_cols / C)`; a wide line walks its bitmap with the rule above. Nothing is read from disk.
+  1. **LRU-bounded in-RAM index per terminal**: `display_cols: Vec<u32>` (4 B/line, about 4 MB per 1M lines), a `HAS_WIDE` bit per line, and for each wide line a cell-width bitmap (**1 bit per cell entry**: `0` = 1-cell narrow entry, `1` = 2-cell wide entry, compact for CJK and free of invalid `11` states). It is built lazily from `.idx` and `.style` on the first metrics call after startup and extended on every commit. Because 4 GiB of short-line disk history can hold ~140M lines (~560 MB of `display_cols`), the in-RAM metrics index is treated as a **rebuildable cache with a global RAM budget** (e.g., 64 MiB total across terminals, evicting idle/detached terminals LRU-first).
+  2. **Line height at width `C`**: `display_cols <= C` is `1`; a line without wide cells is `ceil(display_cols / C)`; a wide line walks its cell-entry bitmap with libghostty's rule (`C == 1` places each entry on its own row without looping). Nothing is read from disk on a warm index.
   3. **Per-`cols` cache**: block prefix sums (1,024 lines per block) for the 4–8 most recently used widths, extended incrementally on append. `total_visual_rows` is `O(1)` on a cache hit; `visual_row -> (seq, sub_wrap)` is a binary search over blocks plus a scan inside one block.
   4. **Cost targets**: first query at a new width on 1M mostly-ASCII lines in about 5 ms; on 1M CJK-heavy lines in about 150 ms; cached widths in about 1 ms. A window being dragged produces many new widths, so the pass runs on a blocking worker, never under the core lock, and is cancellable.
-  5. **Must be tested differentially**: reflow random mixed-width lines with this algorithm and with a scratch libghostty `Terminal` at width `C`; row counts must be identical.
-- **Response**: `{ "total_visual_rows": u64, "base_seq": u64, "live_start_seq": u64, "alt_screen": bool, "state": "ok" | "gap" | "disabled" }`. Rows with `seq >= live_start_seq` are volatile (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)). `state` reports what was observed, not what is assumed.
+  5. **Must be tested differentially**: reflow random mixed-width lines with this algorithm and with a scratch libghostty `Terminal` at widths including odd `cols` and `cols = 1`; row counts must be identical.
+- **Response**: `{ "total_visual_rows": u64, "base_seq": u64, "live_start_seq": u64, "alt_screen": bool, "state": "ok" | "gap" | "disabled" }`. `live_start_seq == committed_next_seq`; rows with `seq >= live_start_seq` (including `pending_rows` and the active screen) are volatile (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)). `state` reports what was observed, not what is assumed.
 
 #### 2) `terminal.history.fetch` (Anchor- or Row-Based Slice Fetch)
 
@@ -83,7 +83,7 @@ All history methods live under `terminal.*` to match `herdr-core`'s namespace, C
     - `{ "before": anchor }`: older visual rows strictly before `anchor`
     - `{ "after": anchor }`: newer visual rows strictly after `anchor`
     - `{ "around": { "anchor": anchor } | { "visual_row": u64 } }`: rows centered on an anchor or a scrollbar coordinate
-    - `{ "tail": true }`: the latest bottom visual rows
+    - `{ "tail": true, "scroll_up"?: u64 }`: the latest bottom visual rows, optionally shifted upward by `scroll_up` visual rows (used when leaving `Follow` mode, section [6.1](runtime.md#61-hybrid-live-stream-follow-and-unified-history-history))
   - `limit: u32`: maximum visual rows (server-capped, e.g., 512)
 - **Response**:
   - `styles`, `links`, `rows`: RLE styled visual rows (section [4.2](#42-wire-row-format-rle-styled-spans--semantic-color-table))
@@ -101,12 +101,20 @@ All history methods live under `terminal.*` to match `herdr-core`'s namespace, C
 
 ## 7. Disk Search Behavior Details (`terminal.history.search`)
 
+- **Request**: `{ "terminal", "query": String, "cols"?: u16, "before"?: { "seq": u64, "byte_offset": u32 }, "preview_limit"?: u32 }`
+  - Returns `{ "channel": u32 }` on a framed connection: a credit-controlled stream of newline-delimited JSON progress/result messages.
+- **Streamed messages**:
+  - `{ "type": "matches", "items": [{ "seq": u64, "byte_start": u32, "byte_end": u32, "preview": String, "visual_row"?: u64 }], "total": u64 }`
+  - `{ "type": "progress", "total": u64 }` (emitted once `preview_limit` is filled while continuing to count older matches)
+  - `{ "type": "done", "total": u64, "next_before"?: { "seq": u64, "byte_offset": u32 } }`
+
 1. **Live-First Reverse Chunked Scan**:
-   - Search starts from the **newest live active-screen lines** first, then scans `seg_*.text` segments backwards in chunks (e.g., 256 KiB per chunk) on a `spawn_blocking` worker. Fresh bottom errors appear immediately, and older matches stream in progressively. Matches inside the live region have volatile anchors (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)).
+   - Search starts from the **newest live active-screen lines** first, then scans the write buffer and `seg_*.text` segments backwards in chunks (e.g., 256 KiB per chunk) on a `spawn_blocking` worker. Fresh bottom errors appear immediately, and older matches stream in progressively. Matches inside the live region (`seq >= live_start_seq`) have volatile anchors (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)).
 2. **Exact Match Coordinates for Wrapped Jumping**:
    - Each match carries `{ "seq": u64, "byte_start": u32, "byte_end": u32, "preview": String }` (plus optional `visual_row: u64` when `cols` is supplied).
    - Clicking a match on a long wrapped logical line lets the backend compute the **exact `sub_wrap`** containing `byte_start..byte_end` under the caller's `cols`, and lets the frontend render exact `SearchSpan` highlights on visible rows without client-side re-matching.
-3. **Bounded Preview Streaming**:
-   - To prevent high-frequency queries (e.g., `"e"` matching 50,000 lines) from exhausting memory or clogging the socket, the search stream emits incremental total counts (`FindLabel::Searching(total)`) plus a bounded preview window holding the newest matches (e.g., 200); scrolling deeper into the match list fetches additional preview pages by search cursor/offset.
+3. **Stateless Bounded Preview Streaming**:
+   - To prevent high-frequency queries (e.g., `"e"` matching 50,000 lines) from exhausting memory or clogging the socket, a search streams at most `preview_limit` newest matches (default 200) while continuing to stream total counts (`FindLabel::Searching(total)`).
+   - Scrolling deeper into the match list invokes `terminal.history.search` again with the **stateless cursor** `before: next_before` (`{ seq, byte_offset }`), requiring zero server-side search session state or leak-prone TTL cleanup.
 4. **Immediate Cooperative Cancellation**:
    - Every keystroke cancels the previous search via `$/cancelRequest` (cancelling the worker through `Cancellation` and forwarding across remote hops) so stale disk I/O stops within one chunk read.

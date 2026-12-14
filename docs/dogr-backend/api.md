@@ -97,6 +97,14 @@ All history methods live under `terminal.*` to match `herdr-core`'s namespace, C
 - **Request**: `{ "terminal", "cols": u16, "start_anchor", "start_col": u16, "end_anchor", "end_col": u16 }`
 - **Response**: `{ "text": String }`: plain text reconstructed across evicted frontend pages and across the disk/live-screen boundary, with soft wraps joined back into logical lines as in standard terminal copy.
 
+#### 4) History notifications (`events.subscribe`, opt-in)
+
+- **Why opt-in**: `events.subscribe` is the stream of fact changes for every subscriber: `hc events`, agents and the remote mirror (`remote.rs:513` subscribes with empty params, so it hears the whole machine). Its `Filter` cannot select by event type, every event takes a number from the global `events.seq`, and a plain subscriber that falls 1,024 events behind (`PLAIN_QUEUE`) is reset with `missed`. A per-tick history event sent to everyone would drown those facts, so it is sent **only** to a subscription that asks.
+- **Request**: `SubscribeParams` gets `history: bool` (default `false`), meant to be combined with `terminal`. Without `history: true` a subscriber never hears a `history` event, the mirror included.
+- **Event**: `{ "type": "history", "terminal", "data": { "base_seq": u64, "live_start_seq": u64 } }`. The bounds do not depend on `cols`. It is coalesced per terminal (leading plus trailing edge) to at most 4 per second and only sent while something changed. A `History`-mode viewer answers it with its own `terminal.history.metrics(cols, rows)`.
+- **Remote terminals**: the mirror does not carry `history` events, so a viewer of a terminal on another machine polls `terminal.history.metrics` about every 500 ms while it is in `History` mode (`O(1)` on a warm width, and `live_start_seq` in the reply shows whether anything changed).
+- Adding `history` to `SubscribeParams` changes the published schema: regenerate it (`HC_UPDATE_SCHEMA=1 cargo test -p herdr-core --test m0`).
+
 ---
 
 ## 7. Disk Search Behavior Details (`terminal.history.search`)
@@ -116,7 +124,7 @@ All history methods live under `terminal.*` to match `herdr-core`'s namespace, C
 1. **Live-First Reverse Chunked Scan with a Budget**:
    - Search starts from the **newest live active-screen lines** first, then scans the write buffer and `seg_*.text` segments backwards in chunks (e.g., 256 KiB per chunk) on a `spawn_blocking` worker. It stops at the first of: `limit + 1` matches found when `limit > 0` (the extra one only proves `done` is `false`; `limit: 0` count calls do not stop on match count), `SCAN_BUDGET` of text scanned (a constant, 32 MiB to start, which Phase 3 measures), or the oldest retained line reached. It always stops at a line boundary. Fresh bottom errors are in the first page, and a query that matches little in a 4 GiB history costs one budget per call, not the whole history. Matches inside the live region (`seq >= live_start_seq`) have volatile anchors (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)).
 2. **Exact Match Coordinates for Wrapped Jumping**:
-   - Each match carries `{ "seq": u64, "byte_start": u32, "byte_end": u32, "preview": String }` (plus optional `visual_row: u64` when `cols` is supplied **and** the per-`cols` prefix-sum cache is already warm; cold or `"building"` widths omit `visual_row` so search never stalls behind a metrics build, since jumping uses the exact `{ seq, byte_start, byte_end }` anchor).
+   - Each match carries `{ "seq": u64, "byte_start": u32, "byte_end": u32, "preview": String }` (plus optional `visual_row: u64` when `cols` is supplied **and** both the per-`cols` prefix sums are warm and the segment index that holds the match is resident; a cold or `"building"` width, or an evicted segment index, omits `visual_row` so search never stalls behind a metrics build or an index rebuild from `.idx`, since jumping uses the exact `{ seq, byte_start, byte_end }` anchor).
    - Clicking a match on a long wrapped logical line lets the backend compute the **exact `sub_wrap`** containing `byte_start..byte_end` under the caller's `cols`, and lets the frontend render exact `SearchSpan` highlights on visible rows without client-side re-matching.
 3. **Stateless Paging, Order and Counting**:
    - **Order**: newest first: a higher `seq` comes first, and inside one line a higher `byte_start` comes first. The matches of a line are the non-overlapping occurrences found left to right from the start of the line, whatever the cursor is, and are then listed in reverse.

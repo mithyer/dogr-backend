@@ -1,6 +1,6 @@
 # dogr-backend Architecture and Migration Plan
 
-> Status: Revised design proposal, rev 7: plain paged search (cancellable locally and remotely), kept respawn after `finish` with the tracked ref inside the active screen, latest-wins resize checkpoints, and core-owned metrics passes (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
+> Status: Revised design proposal, rev 8: plain paged search (cancellable locally and remotely), kept respawn after `record_finish` with the tracked ref inside the active screen, a finish hook that tolerates a missing screen, latest-wins resize checkpoints, core-owned metrics passes, and opt-in history notifications (based on the `mithyer/herdr-core` fork, targeting `dogr-desktop` and multi-frontend workflows)
 >
 > Naming: "dogr-backend" is the product name of this fork. The crate and binary stay `herdr-core` / `hc`; nothing in this plan renames them.
 

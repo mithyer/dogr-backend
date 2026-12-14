@@ -1,0 +1,35 @@
+#!/bin/sh
+# Makes the signing identity that scripts/dev-link uses: a self-signed code-signing certificate named `dgrn-dev` in a
+# keychain of its own (empty password, nothing else in it, no effect on your login keychain). Safe to run again.
+# Prints the lines to export. macOS only; a development machine only: releases are signed by scripts/mac-sign.
+set -eu
+kc=${DGRN_DEV_KEYCHAIN:-$HOME/Library/Keychains/dgrn-dev.keychain-db}
+if [ ! -f "$kc" ]; then
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  # A code-signing certificate: without this usage codesign refuses the identity.
+  cat > "$work/openssl.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = dgrn-dev
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+EOF
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$work/openssl.cnf" \
+    -keyout "$work/key.pem" -out "$work/cert.pem" 2> /dev/null
+  /usr/bin/openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -passout pass:dgrn -out "$work/id.p12"
+  security create-keychain -p "" "$kc"
+  security set-keychain-settings "$kc" # never locks by itself
+  security unlock-keychain -p "" "$kc"
+  security import "$work/id.p12" -k "$kc" -P dgrn -T /usr/bin/codesign > /dev/null
+  # Lets codesign use the key without asking; the keychain's password is empty.
+  security set-key-partition-list -S apple-tool:,apple: -s -k "" "$kc" > /dev/null
+fi
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+echo "export DGRN_DEV_KEYCHAIN=$kc"
+echo "export CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')_LINKER=$root/scripts/dev-link"

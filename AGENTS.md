@@ -111,6 +111,18 @@ layout or a workspace to return to, it does not belong here.
   again for every rebuilt binary. Tests avoid it: `Session::program` in
   `crates/dogr-backend/tests/common/mod.rs` runs everything in `<root>/work`.
   Keep that, and start any hand-run core from `/var/tmp` or your home folder.
+- The same macOS question comes for a removable or network volume, and for a
+  protected folder, when the binary lives there (a build on an external disk):
+  every rebuild is a new program to macOS, because a plain build is signed
+  ad-hoc and that signature is the hash of the content. On a Mac, sign the
+  development core with one local certificate: once, `eval "$(scripts/dev-sign-setup)"`
+  (it makes the `dgrn-dev` certificate in a keychain of its own and prints the
+  two `export` lines), then keep those two variables set whenever you run
+  `cargo` or `just`. `scripts/dev-link` then signs only the core binary, with
+  the fixed identifier `dev.dogr.backend`, so macOS asks once and remembers
+  across rebuilds. Without the variables nothing changes: CI and releases
+  never use it (`scripts/mac-sign` does that). Switching it on or off rebuilds
+  everything once, and the first run after switching asks once more.
 - Build output goes where cargo's own `CARGO_TARGET_DIR` says, `target/` when it
   is unset. A machine may point it elsewhere (say, a bigger disk), and
   `AGENTS.local.md` says where this one does: read it before running `cargo` or

@@ -82,6 +82,49 @@ fn the_bundle_version_is_digits_and_periods_even_for_a_fork_build() {
     }
 }
 
+/// The development linker signs the core binary with the local `dgrn-dev` certificate, so macOS sees one program
+/// across rebuilds, and only when asked (`DGRN_DEV_KEYCHAIN` names an existing keychain). Anything else, and every
+/// other output, links as usual.
+// TEST-FOR: scripts/dev-link (scripts/dev-sign-setup makes the certificate; its real signing is checked by hand)
+#[test]
+fn the_dev_linker_signs_only_the_core_binary_and_only_when_asked() {
+    let s = Scratch::new();
+    for name in ["cc", "security", "codesign"] {
+        stub(&s, name, "exit 0");
+    }
+    let keychain = s.root.join("dgrn-dev.keychain-db");
+    std::fs::write(&keychain, "").unwrap();
+    // One link as rustc runs it (`-o <path>` as two arguments); returns every call recorded so far.
+    let link = |out: &str, keychain: Option<&std::path::Path>| {
+        let mut cmd = script(&s, "dev-link", ["-arch", "arm64", "-o", out, "a.o"]);
+        match keychain {
+            Some(k) => cmd.env("DGRN_DEV_KEYCHAIN", k),
+            None => cmd.env_remove("DGRN_DEV_KEYCHAIN"),
+        };
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::read_to_string(s.root.join("calls")).unwrap_or_default()
+    };
+    let signed = |calls: &str| calls.lines().filter(|l| l.starts_with("codesign ")).count();
+
+    // Not asked: the link happens, nothing is signed.
+    let calls = link("deps/dogr_backend-1a2b", None);
+    assert!(calls.contains("cc -arch arm64 -o deps/dogr_backend-1a2b a.o"), "{calls}");
+    assert_eq!(signed(&calls), 0, "{calls}");
+
+    // Asked, but another output (an integration test, a build script): linked, not signed.
+    let calls = link("deps/macos-9f9f", Some(&keychain));
+    assert_eq!(signed(&calls), 0, "{calls}");
+
+    // Asked, the core binary: signed once, with the fixed identifier the client's requirement names.
+    let calls = link("deps/dogr_backend-1a2b", Some(&keychain));
+    assert_eq!(signed(&calls), 1, "{calls}");
+    let line = calls.lines().find(|l| l.starts_with("codesign ")).unwrap();
+    assert!(line.contains("--sign dgrn-dev") && line.contains("--identifier dev.dogr.backend"), "{line}");
+    assert!(line.contains(&format!("--keychain {}", keychain.display())), "{line}");
+    assert!(line.ends_with("deps/dogr_backend-1a2b"), "{line}");
+}
+
 #[test]
 fn mac_sign_uses_runtime_and_entitlements_even_for_ad_hoc_builds() {
     let s = Scratch::new();

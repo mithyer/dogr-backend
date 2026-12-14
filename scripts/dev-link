@@ -1,0 +1,27 @@
+#!/bin/sh
+# The linker for development builds on a Mac, so the core keeps one code identity across rebuilds. The linker's own
+# ad-hoc signature changes with every build, and macOS takes each build for a new program: it asks again before the
+# core reads a removable volume or a protected folder.
+#
+# It does nothing special unless DGRN_DEV_KEYCHAIN names the keychain scripts/dev-sign-setup made. Then the core
+# binary (and the unit-test copy of it) is signed with that certificate and a fixed identifier, which gives it one
+# stable identity (identifier plus certificate) that macOS remembers. Everything else links as usual, and releases
+# don't use this: scripts/mac-sign signs them.
+# Use: eval "$(scripts/dev-sign-setup)" once per shell; see AGENTS.md.
+# TEST:crates/dogr-backend/tests/macos_distribution.rs[the_dev_linker_signs_only_the_core_binary_and_only_when_asked]
+set -eu
+cc "$@"
+[ -n "${DGRN_DEV_KEYCHAIN:-}" ] && [ -f "$DGRN_DEV_KEYCHAIN" ] || exit 0
+# rustc links straight to the final path: `-o <path>`, as two arguments.
+out=
+prev=
+for arg in "$@"; do
+  [ "$prev" = -o ] && out=$arg
+  prev=$arg
+done
+case ${out##*/} in
+  dogr_backend-* | dogr-backend) ;;
+  *) exit 0 ;;
+esac
+security unlock-keychain -p "" "$DGRN_DEV_KEYCHAIN"
+codesign --force --keychain "$DGRN_DEV_KEYCHAIN" --sign dgrn-dev --identifier dev.dogr.backend "$out"

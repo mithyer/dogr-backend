@@ -21,6 +21,8 @@ After it, the longer names change rustfmt's line wrapping and the generated
 files, so also run `just fmt`, regenerate the schema and the command docs
 (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`, then
 `sh scripts/docs.sh --write`), and let cargo refresh Cargo.lock.
+
+# TEST:crates/dogr-backend/tests/rebrand.rs (update it when a rule, a skip or a mode changes)
 """
 import pathlib
 import re
@@ -43,8 +45,10 @@ SKIP_PREFIXES = ("vendor/",)
 # transport), and the desktop client capability name `dogr-hc`.
 KEEP = ["herdrdev/herdr-core", "herdr-core/1", "dogr-hc"]
 
-# Applied in order. `hc` and `HC_` only match as whole words, so `ssh`, `echo`
-# and `a_hc_b` stay untouched.
+# Applied in order. `hc` and `HC_` match anywhere that is not glued to a letter
+# or digit, and an underscore does not glue: `hc_missing` becomes `dgrn_missing`
+# and `a_hc_b` becomes `a_dgrn_b` on purpose, while `ssh`, `echo` and `archc`
+# stay untouched.
 RULES = [
     (r"herdr_core", "dogr_backend"),
     (r"herdr-core", "dogr-backend"),
@@ -60,6 +64,18 @@ RULES = [
     (r"\b([Aa])n dgrn\b", r"\1 dgrn"),
 ]
 
+# A mail header line of `git format-patch` that must reach `git am` as written.
+PATCH_HEADER = re.compile(r"^(From |From:|Date:|Message-I[Dd]:)")
+# The start of one file's diff; group 1 is the path it changes.
+PATCH_FILE = re.compile(r"^diff --git a/(.+?) b/")
+# The start of the next mail in a `git format-patch --stdout` stream.
+PATCH_MAIL = re.compile(r"^From [0-9a-f]{40} ")
+
+
+def skipped(name: str) -> bool:
+    """Whether a tracked file keeps its names and is left alone (pure, no IO)."""
+    return name in SKIP_FILES or name.startswith(SKIP_PREFIXES)
+
 
 def rebrand_text(text: str) -> str:
     """Apply KEEP and RULES to one file's text and return the new text (pure, no IO)."""
@@ -73,6 +89,26 @@ def rebrand_text(text: str) -> str:
     return text
 
 
+def rebrand_patch(patch: str) -> str:
+    """Rewrite a `git format-patch` stream the way the script rewrites files (pure, no IO).
+
+    Mail headers (author, date, ids) and the diff of every skipped file pass through
+    as written; the commit message and all other diffs go through `rebrand_text`.
+    """
+    out = []
+    in_skipped_diff = False
+    for line in patch.splitlines(keepends=True):
+        if PATCH_MAIL.match(line):
+            in_skipped_diff = False
+        elif m := PATCH_FILE.match(line):
+            in_skipped_diff = skipped(m.group(1))
+        if in_skipped_diff or PATCH_HEADER.match(line):
+            out.append(line)
+        else:
+            out.append(rebrand_text(line))
+    return "".join(out)
+
+
 def git(*args: str) -> str:
     """Run a git command in the current directory and return its stdout."""
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
@@ -80,29 +116,41 @@ def git(*args: str) -> str:
 
 def main() -> int:
     if sys.argv[1:] == ["--filter"]:
-        # Patch mode: paths in the diff headers are plain text, so the same rules rename them too.
-        sys.stdout.write(rebrand_text(sys.stdin.read()))
+        # Patch mode: bytes in and out, so line endings and odd encodings survive untouched.
+        patch = sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape")
+        sys.stdout.buffer.write(rebrand_patch(patch).encode("utf-8", errors="surrogateescape"))
         return 0
     if not pathlib.Path(".git").exists():
         print("run this from the repository root", file=sys.stderr)
         return 1
-    for old, new in MOVES:
-        if pathlib.Path(old).exists() and not pathlib.Path(new).exists():
-            git("mv", old, new)
+    moves = [(old, new) for old, new in MOVES if pathlib.Path(old).exists()]
+    # Check every move before making one. A target that already exists next to its
+    # source is a folder left behind by an earlier checkout (it holds only untracked
+    # files such as .DS_Store, since `git read-tree` and `git switch` remove tracked
+    # ones). Moving on would rewrite the old folder in place and commit a broken tree.
+    for old, new in moves:
+        if pathlib.Path(new).exists():
+            print(f"{new} is left over from an earlier checkout; delete it and run again", file=sys.stderr)
+            return 1
+    for old, new in moves:
+        git("mv", old, new)
     changed = 0
-    for name in git("ls-files").splitlines():
-        if name in SKIP_FILES or name.startswith(SKIP_PREFIXES):
+    for name in git("ls-files", "-z").split("\0"):
+        if not name or skipped(name):
             continue
         path = pathlib.Path(name)
         if not path.is_file() or path.is_symlink():
             continue
         try:
-            old = path.read_text()
+            # newline="" keeps CRLF files CRLF on every platform.
+            with open(path, encoding="utf-8", newline="") as f:
+                old = f.read()
         except UnicodeDecodeError:
             continue  # binary file
         new = rebrand_text(old)
         if new != old:
-            path.write_text(new)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(new)
             changed += 1
     print(f"rebranded {changed} files")
     return 0

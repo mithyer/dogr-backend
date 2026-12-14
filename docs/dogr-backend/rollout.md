@@ -11,7 +11,7 @@ Frontend changes are implemented and tracked in the `dogr-desktop` repository; t
 | Frontend area | Backend guarantees | Frontend must |
 | --- | --- | --- |
 | **Backend discovery**<br>`dogr-app` | The backend shares nothing with upstream `herdr-core`: command `dgrn` (binary `dogr-backend`), variables `DGRN_SOCKET`, `DGRN_SESSION` and `DGRN_TERMINAL_ID`, and socket, state and config under a `dogr-backend` folder. `TERM_PROGRAM=herdr`, OSC 7501 and the wire constants are unchanged | Look for `dgrn` / `dogr-backend`, never for `hc`, `HC_*` or a `herdr-core` folder, so a machine that has both attaches to the right one. The capability names `dogr-shell` and `dogr-hc` live in the `dogr-desktop` repository and are not renamed here; renaming `dogr-hc` is that repository's decision |
-| **Capabilities**<br>`dogr-shell`, `dogr-hc` | `hello.features` advertises `paged_history`, `disk_search`, `explicit_size_claim`, evaluated against the **target** machine (as `size_control` is today) | Add the matching `Capability` values and typed methods (`history_metrics`, `history_fetch`, `history_copy`, `history_search`, `claim_size`); decode RLE rows; page searches with the stateless cursor, send `$/cancelRequest` for the call in flight, subscribe with `history: true` for local terminals, poll `metrics` for remote ones; fall back to local scrollback against vanilla upstream `herdr-core` |
+| **Capabilities**<br>`dogr-shell`, `dogr-hc` | `hello.features` advertises `paged_history`, `disk_search`, `explicit_size_claim`, evaluated against the **target** machine (as `size_control` is today) | Add the matching `Capability` values and typed methods (`history_metrics`, `history_fetch`, `history_copy`, `history_search`, `claim_size`); decode RLE rows; page searches with the stateless cursor, send `$/cancelRequest` for the call in flight, subscribe with `history: true` for local terminals, poll `metrics` for remote ones; fall back to local scrollback against an older `dogr-backend` that lacks these features |
 | **Attach and focus**<br>`dogr-app` (`attached_io.rs`, `pump.rs`) | Negotiated viewers never gain the size by focus, click, scroll or non-leader resize (section [6.2](runtime.md#62-decoupled-focus-vs-explicit-controller-preemption-terminalclaim_size)) | Send `history: 0` when `paged_history` is negotiated; make focus forward `DEC 1004` only (`OnFocus::Tell`); drop the implicit `take_size()` on click; call `claim_size` only on typing or the explicit "Take control" action |
 | **Term view**<br>`dogr-term` (`view.rs`, `vt.rs`, `paint.rs`) | Rows carry semantic colors (`Default` / `Ansi` / `Rgb`), optional `uc` underline color, links, `seq`, `sub_wrap` and `cells` (display cells used) | Reuse `paint.rs`; add a theme-aware span decoder (`palette16`, `minimum_contrast`); `Follow` renders the local VT; scrolling up calls `fetch(tail, scroll_up, scroll_cols)` to lock into `History`, which renders fetched slices with blank placeholders on uncached ranges and debounced (~30–50 ms), cancelled fetches; anchor selection plus `terminal.history.copy`; link detection (`links.rs`) over fetched rows |
 | **Scrollbar**<br>`dogr-term/src/scrollbar.rs` | `u64` visual-row totals from `metrics` | Do the thumb/row math in `f64`, keeping coordinates `u64` (`f32` loses precision above about 16M rows) |
@@ -43,29 +43,32 @@ Each phase starts with the tests in its last column (the repository is test-firs
 - The focus change alters documented behavior for negotiated clients, so it needs the maintainer's agreement before it merges upstream.
 - Phase 0 and the `ghostty-vt` wrapper changes are written to be upstreamable. Only history storage stays fork-only. This keeps the fork's footprint in shared files (`server.rs`, `viewers.rs`, `runtime.rs`, `runtime/holders.rs`, `api.rs`, `remote/route.rs`) small, so the upstream sync below stays cheap. A patch meant for upstream is made on a branch cut from `upstream/master` (upstream names; `ghostty-vt` is not renamed at all) and brought into master through `scripts/rebrand.py --filter`.
 
-**Upstream sync** (`scripts/rebrand.py`; remote `upstream` is `herdrdev/herdr-core`; last upstream commit in master: `2df14d7`). The rename touches 171 files, so a plain `git merge upstream/master` would conflict on every hunk near a renamed string. Instead a local branch `rebrand` holds only the mechanical output of the script for successive upstream commits, and `master` merges that branch. The merge base is then the previous rebranded upstream tree, so only genuine upstream changes show up, already renamed. (Checked on a clone with a simulated upstream commit: two files changed, no conflict.) The script exists only on `master`, so copy it out first: `git show master:scripts/rebrand.py > /tmp/rebrand.py`.
+**Upstream sync** (`scripts/rebrand.py`; remote `upstream` is `herdrdev/herdr-core`; last upstream commit in master: `2df14d7`). The rename touches 171 files, so a plain `git merge upstream/master` would conflict on every hunk near a renamed string. Instead a local branch `rebrand` holds only the mechanical output of the script for successive upstream commits, and `master` merges that branch. The merge base is then the previous rebranded upstream tree, so only genuine upstream changes show up, already renamed. (Checked on a clone with a simulated upstream commit: two files changed, no conflict.) The script exists only on `master`, so each block starts by copying the current one out; never reuse an old copy.
 
 Once, when upstream first moves past `2df14d7`:
 
 ```sh
+git show master:scripts/rebrand.py > /tmp/rebrand.py
 git fetch upstream
 git switch -c rebrand 2df14d7
-python3 /tmp/rebrand.py && cargo fmt --all && git add -A && git commit -m "chore(rebrand): upstream 2df14d7"
+python3 /tmp/rebrand.py && cargo fmt --all && git add -u && git commit -m "chore(rebrand): upstream 2df14d7"
 git switch master && git merge -s ours rebrand -m "chore(rebrand): record rebranded upstream 2df14d7 as merge base"
 ```
 
 Every sync:
 
 ```sh
+git show master:scripts/rebrand.py > /tmp/rebrand.py
 git fetch upstream
 git switch rebrand
 git read-tree -u --reset upstream/master   # working tree = pristine upstream
-python3 /tmp/rebrand.py && cargo fmt --all && git add -A && git commit -m "chore(rebrand): upstream <short sha>"
+python3 /tmp/rebrand.py && cargo fmt --all && git add -u && git commit -m "chore(rebrand): upstream <short sha>"
 git switch master && git merge rebrand
 ```
 
-Then regenerate the schema and the command docs, and run `just check`. Rules:
+`git add -u` is enough: `read-tree` and the script's `git mv` already staged every add, delete and move, and the script edits only tracked files, so stray untracked files never reach `rebrand`. Then regenerate the schema and the command docs, and run `just check`. Rules:
 
+- If the script stops with `... is left over from an earlier checkout`, the folder holds only untracked files that the switch could not remove (on macOS usually `.DS_Store`). Delete that folder and run again; the script refuses to go on, because it would otherwise rewrite the old folder in place.
 - Hand decisions (no default release service, identifier-only macOS signature, the coexistence test) go into normal commits on `master`, never into `rebrand`; a conflict left after the merge means upstream changed a line this fork also changed by hand.
 - A new rule in the script shows up in the next sync as ordinary changes; review them like any other diff.
 - Update the "last upstream commit" above after every sync. If `Cargo.lock` conflicts, resolve it, then let cargo refresh it.

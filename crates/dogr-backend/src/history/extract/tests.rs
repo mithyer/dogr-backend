@@ -224,3 +224,24 @@ fn a_noted_gap_flags_the_next_line_only() {
     rig.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n", 512);
     assert_eq!(rig.marks(), [(0, flags::GAP_BEFORE)]);
 }
+
+#[test]
+fn clearing_scrollback_asks_for_a_cut_even_when_nothing_was_lost_and_even_when_split() {
+    let mut rig = Rig::new(20, 4, 1 << 20);
+    let first: String = (0..10).map(|i| format!("old {i}\r\n")).collect();
+    rig.feed(first.as_bytes(), 512);
+    assert!(!rig.extractor.take_cut());
+    rig.feed(b"\x1b[3J", 512);
+    assert!(rig.extractor.take_cut(), "one cut");
+    assert!(!rig.extractor.take_cut(), "asked once");
+    for split in 1..4 {
+        let seq = b"\x1b[3J";
+        rig.feed(&seq[..split], 512);
+        assert!(!rig.extractor.take_cut(), "half a sequence is not a clear");
+        rig.feed(&seq[split..], 512);
+        assert!(rig.extractor.take_cut(), "split after {split} bytes");
+    }
+    rig.feed(b"\x1b", 512);
+    rig.feed(b"c", 512);
+    assert!(rig.extractor.take_cut(), "RIS split in two");
+}

@@ -7,7 +7,7 @@
 use super::store::{self, Store};
 use super::{BATCH_BYTES, BATCH_LINES, BUFFER_CAP, Line, SEGMENT_BYTES, Stored, flags};
 use std::collections::VecDeque;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -36,6 +36,9 @@ impl Default for Options {
         }
     }
 }
+
+/// The file in a history folder that holds `Inner::cut`.
+const CUT_FILE: &str = "cut";
 
 /// A sealed batch: immutable, shared between the writer and readers until it is on disk.
 struct Batch {
@@ -68,6 +71,9 @@ struct Inner {
     last_push: Instant,
     /// The history is being deleted: the writer must not write.
     discard: bool,
+    /// Reads show nothing below this seq: the terminal cleared its scrollback, or a new program replaced the old
+    /// one. Kept in the `cut` file, so a restart does not bring the old lines back.
+    cut: u64,
 }
 
 struct Shared {
@@ -111,6 +117,7 @@ impl History {
     pub fn open(dir: &Path, opts: Options) -> io::Result<History> {
         let store = Store::open(dir, &opts)?;
         let next = store.next_seq();
+        let cut = std::fs::read_to_string(dir.join(CUT_FILE)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
         let shared = Arc::new(Shared {
             dir: dir.to_path_buf(),
             opts,
@@ -127,6 +134,7 @@ impl History {
                 failing: false,
                 last_push: Instant::now(),
                 discard: false,
+                cut: cut.min(next),
             }),
             progress: Condvar::new(),
             writes: Default::default(),
@@ -231,6 +239,29 @@ impl History {
         inner.starts.first().copied().unwrap_or(inner.disk_next_seq)
     }
 
+    /// The oldest seq a read of the terminal's text starts at: the stored lines before it stay on disk, but are
+    /// not part of what the terminal shows (see `cut`).
+    pub fn visible_from(&self) -> u64 {
+        let inner = self.shared.lock();
+        inner.starts.first().copied().unwrap_or(inner.disk_next_seq).max(inner.cut)
+    }
+
+    /// Hide every line stored so far from reads of the terminal's text. The lines stay on disk. The new bound is
+    /// written to the `cut` file before this returns (a few bytes, and a cut is rare), so it survives a restart.
+    // TEST: history/tests.rs[a_cut_survives_a_reopen]
+    pub fn cut(&self) {
+        let mut inner = self.shared.lock();
+        if inner.discard {
+            return;
+        }
+        inner.cut = inner.next_seq;
+        let (tmp, file) = (self.shared.dir.join("cut.tmp"), self.shared.dir.join(CUT_FILE));
+        if let Err(e) = std::fs::write(&tmp, inner.cut.to_string()).and_then(|()| std::fs::rename(&tmp, &file)) {
+            // Better to show the old lines again after a restart than to fail the terminal.
+            let _ = writeln!(io::stderr(), "core: history cut not saved in {}: {e}", self.shared.dir.display());
+        }
+    }
+
     /// False while the disk is failing or lines were dropped and not yet marked by a later line.
     pub fn healthy(&self) -> bool {
         let inner = self.shared.lock();
@@ -281,7 +312,15 @@ impl History {
         Ok(out)
     }
 
-    /// Delete the history: the buffer is discarded and the folder removed (`terminal.rm`).
+    /// Delete the history without waiting: the buffer is dropped and the writer thread removes the folder when it
+    /// wakes (`terminal.rm`, called with the core lock held). Reads stay possible until the folder is gone.
+    // TEST: history/tests.rs[discarding_returns_at_once_and_the_writer_deletes_the_folder]
+    pub fn discard(&self) {
+        self.shared.lock().discard = true;
+        self.tx.send(Msg::Stop).ok();
+    }
+
+    /// Delete the history and wait until it is gone: the buffer is discarded and the folder removed.
     pub fn remove(mut self) {
         self.shared.lock().discard = true;
         self.stop();
@@ -337,6 +376,8 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
         let batches: Vec<Arc<Batch>> = {
             let inner = shared.lock();
             if inner.discard {
+                drop(inner);
+                std::fs::remove_dir_all(&shared.dir).ok();
                 return;
             }
             inner.sealed.iter().cloned().collect()

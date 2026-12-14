@@ -3,11 +3,10 @@
 //! A [`Tap`] owns the terminal's [`History`] and its [`Extractor`]. Output goes in through [`Tap::feed`], which cuts it
 //! into small slices and exports after each one, so no burst scrolls rows out of the in-memory scrollback unseen.
 
-use super::{Extractor, History, Options};
+use super::{Extractor, History};
 use crate::relay::Relay;
 use ghostty_vt::Terminal as Screen;
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Output is given to the screen in slices of at most this many bytes, with an export after each. A slice can push
@@ -17,7 +16,11 @@ const SLICE: usize = 512;
 /// Where a tap starts on its screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
-    /// The top of the active screen: whatever is in scrollback is not exported.
+    /// The oldest row the screen holds: everything in it is exported (a new terminal, or a screen restored where no
+    /// history exists yet).
+    Origin,
+    /// The top of the active screen: whatever is in scrollback is not exported (a screen rebuilt by replay, whose
+    /// scrollback may already be stored).
     Top,
     /// A screen restored from a snapshot of one this history already ran on: continue exactly where it stopped.
     Resume,
@@ -33,17 +36,17 @@ pub struct Tap {
 }
 
 impl Tap {
-    /// Open the history in `dir` (continuing what is there) and start extracting from `screen`.
+    /// Start extracting from `screen` into `history`.
     ///
-    /// * `dir` - the terminal's history folder.
+    /// * `history` - the terminal's history, opened by the caller (it outlives the screen).
     /// * `screen` - the terminal's screen, on its primary buffer.
     /// * `start` - where on the screen extraction begins.
     /// * `gap` - lines may be missing right before the next one (a screen rebuilt from replay or a new process).
     ///
-    /// Returns an error when the history folder cannot be opened or the screen cannot track a row.
-    pub fn open(dir: &Path, screen: &mut Screen, start: Start, gap: bool) -> io::Result<Tap> {
-        let history = Arc::new(History::open(dir, Options::default())?);
+    /// Returns an error when the screen cannot track a row.
+    pub fn new(history: Arc<History>, screen: &mut Screen, start: Start, gap: bool) -> io::Result<Tap> {
         let extractor = match start {
+            Start::Origin => Extractor::origin(screen),
             Start::Top => Extractor::new(screen),
             Start::Resume => Extractor::resume(screen),
             Start::Cursor => Extractor::at_cursor(screen),
@@ -54,6 +57,20 @@ impl Tap {
             tap.extractor.mark_gap();
         }
         Ok(tap)
+    }
+
+    /// Cut the history here: reads show nothing from before the next line, though it stays stored.
+    // TEST: history/tap/tests.rs[a_cut_hides_older_lines_from_reads]
+    pub fn cut(&mut self) {
+        self.extractor.mark_cut();
+        self.apply_cut();
+    }
+
+    /// Cut the history when the extractor saw a boundary (the terminal cleared its scrollback).
+    fn apply_cut(&mut self) {
+        if self.extractor.take_cut() {
+            self.history.cut();
+        }
     }
 
     /// The history this tap writes.
@@ -91,6 +108,7 @@ impl Tap {
         self.extractor.run(screen, written, &mut |line| {
             history.push(line);
         });
+        self.apply_cut();
     }
 
     /// The terminal ended: export the lines still on its screen and hand everything to the writer.

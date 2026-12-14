@@ -253,3 +253,37 @@ fn closing_flushes_everything_and_removing_deletes_the_folder() {
     history.remove();
     assert!(!scratch.dir().exists());
 }
+
+#[test]
+fn discarding_returns_at_once_and_the_writer_deletes_the_folder() {
+    let scratch = Scratch::new();
+    let history = History::open(&scratch.dir(), Options::default()).unwrap();
+    history.push(line("a"));
+    assert!(history.wait(Duration::from_secs(5)));
+    assert!(scratch.dir().exists());
+    history.push(line("never written"));
+    history.discard();
+    let end = Instant::now() + Duration::from_secs(5);
+    while scratch.dir().exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!scratch.dir().exists());
+    drop(history); // joins the finished writer
+}
+
+#[test]
+fn a_cut_survives_a_reopen() {
+    let scratch = Scratch::new();
+    let history = History::open(&scratch.dir(), Options::default()).unwrap();
+    for i in 0..3 {
+        history.push(line(&format!("old{i}")));
+    }
+    assert_eq!(history.visible_from(), 0);
+    history.cut();
+    history.push(line("new"));
+    assert_eq!(history.visible_from(), 3);
+    drop(history);
+    let history = History::open(&scratch.dir(), Options::default()).unwrap();
+    assert_eq!(history.visible_from(), 3, "the bound is kept");
+    assert_eq!(texts(&history.read(0, 10).unwrap()), ["old0", "old1", "old2", "new"], "the lines stay stored");
+}

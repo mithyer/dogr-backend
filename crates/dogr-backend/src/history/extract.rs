@@ -27,6 +27,10 @@ pub struct Extractor {
     was_alt: bool,
     /// `finish` ran: the screen's rows are exported and no more are taken.
     finished: bool,
+    /// A boundary was set since `take_cut` was last asked: the history must hide what is stored so far.
+    cut: bool,
+    /// The end of the last output when it stopped inside `CSI 3J` or `RIS`, so the next output completes it.
+    carry: Vec<u8>,
 }
 
 impl Extractor {
@@ -39,6 +43,15 @@ impl Extractor {
     /// Returns `None` when the screen cannot track a row.
     pub fn new(screen: &mut Screen) -> Option<Extractor> {
         Self::at(screen, screen.scrollback_rows())
+    }
+
+    /// Start extracting at the oldest row the screen holds, so everything in it is exported as it completes.
+    ///
+    /// * `screen` - a screen on its primary buffer.
+    ///
+    /// Returns `None` when the screen cannot track a row.
+    pub fn origin(screen: &mut Screen) -> Option<Extractor> {
+        Self::at(screen, 0)
     }
 
     /// Start extracting at the cursor row: everything painted above it (a restored old screen and its banner) is
@@ -67,7 +80,14 @@ impl Extractor {
 
     fn at(screen: &mut Screen, row: u32) -> Option<Extractor> {
         screen.set_resize_pull_scrollback(false);
-        Some(Extractor { mark: screen.track_row(row)?, pending: 0, was_alt: false, finished: false })
+        Some(Extractor {
+            mark: screen.track_row(row)?,
+            pending: 0,
+            was_alt: false,
+            finished: false,
+            cut: false,
+            carry: Vec::new(),
+        })
     }
 
     /// The screen row where text that is not exported yet begins, or `None` when the mark was lost.
@@ -80,6 +100,21 @@ impl Extractor {
     /// Say that the lines before the next one are missing from the store (a screen rebuilt from replay).
     pub fn mark_gap(&mut self) {
         self.pending |= flags::GAP_BEFORE;
+    }
+
+    /// Say that what came before the next line is not part of what the terminal shows any more (a new program
+    /// replaced the old one and its screen was not kept): reads stop at this line.
+    pub fn mark_cut(&mut self) {
+        self.pending |= flags::CLEAR_BOUNDARY;
+        self.cut = true;
+    }
+
+    /// Whether a boundary was set (by `mark_cut`, `CSI 3J` or `RIS`) since this was last asked.
+    ///
+    /// Returns true once per boundary: the caller then cuts the history, so reads stop at the boundary at once
+    /// instead of when the next line is stored.
+    pub fn take_cut(&mut self) -> bool {
+        std::mem::take(&mut self.cut)
     }
 
     /// End of the terminal: export the lines still on the screen, from the mark down to the last row with text.
@@ -121,6 +156,31 @@ impl Extractor {
         }
     }
 
+    /// Whether the output holds `CSI 3J` or `RIS`, also when it is split from the end of the previous output.
+    ///
+    /// * `written` - the bytes just written to the screen.
+    fn clears(&mut self, written: &[u8]) -> bool {
+        if written.is_empty() {
+            return false; // nothing arrived: a half sequence is still waiting for its end
+        }
+        let has = |b: &[u8]| b.windows(4).any(|w| w == b"\x1b[3J") || b.windows(2).any(|w| w == b"\x1bc");
+        let mut found = has(written);
+        if !self.carry.is_empty() {
+            // The carried bytes are a strict prefix of a sequence, so a match here must end in this output.
+            let mut joined = std::mem::take(&mut self.carry);
+            joined.extend_from_slice(&written[..written.len().min(3)]);
+            found |= has(&joined);
+        }
+        let open = match written {
+            [.., 0x1b, b'[', b'3'] => 3,
+            [.., 0x1b, b'['] => 2,
+            [.., 0x1b] => 1,
+            _ => 0,
+        };
+        self.carry.extend_from_slice(&written[written.len() - open..]);
+        found
+    }
+
     /// Export what the last bytes pushed into scrollback.
     ///
     /// * `screen` - the screen the bytes were just written to.
@@ -135,8 +195,11 @@ impl Extractor {
             self.pending |= flags::ALT_EXIT;
         }
         let end = screen.scrollback_rows();
+        // The terminal cleared its scrollback: what is stored is no longer part of what it shows, even when no row
+        // was lost (everything was exported already). The reader is told through `take_cut`.
+        let cleared = self.clears(written);
+        self.cut |= cleared;
         let Some(first) = screen.tracked_row(&self.mark) else {
-            let cleared = written.windows(4).any(|w| w == b"\x1b[3J") || written.windows(2).any(|w| w == b"\x1bc");
             self.pending |= if cleared { flags::CLEAR_BOUNDARY } else { flags::GAP_BEFORE };
             screen.move_tracked(&self.mark, end);
             return;

@@ -74,7 +74,7 @@ Properties this design relies on:
 - **Write order.** For each batch the writer appends to `.text` and `.style` first and appends the complete `.idx` records **last**.
 - **Durability levels.** Ordering makes a core crash or `kill -9` safe: data already in the page cache survives. Power loss is best effort between fsyncs. The writer fsyncs `.text`, `.style`, then `.idx` only at the fsync points of section [3.3](#33-write-buffer-and-batched-writes), never after a plain size-triggered flush.
 - **Recovery of the newest segment.** Drop a partial trailing `.idx` record; then drop trailing records whose `text_off + text_len` or `style_off + style_len` lies beyond the file ends; then truncate `.text` and `.style` to the end of the last valid record. A bad header magic or version makes the segment unreadable, and the terminal reports history `state: "gap"`. There are no per-record checksums by design; bit rot is out of scope.
-- **Front eviction (Windows-safe).** When a terminal exceeds its budget (section [3.6](#36-limits-and-privacy)), delete the oldest whole segment(s); `seq` stays monotonic and is never reused. Readers hold `Arc<SegmentHandle>`; the file is unlinked only after the last reader drops it (behind `platform/`), which avoids `ERROR_SHARING_VIOLATION` when eviction overlaps a search or fetch.
+- **Front eviction (Windows-safe).** When a terminal exceeds its budget (section [3.6](#36-limits-and-privacy)), delete the oldest whole segment(s); `seq` stays monotonic and is never reused. A reader opens a segment only while reading it and skips a segment that is gone, so eviction never waits for a reader. On Windows, Rust opens files with `FILE_SHARE_DELETE`, so deleting a segment a reader still holds open works; the file disappears when the reader closes it. Eviction deletes `.idx` first, then `.text` and `.style`, so a crash in between leaves a segment that the next open finishes deleting.
 
 ### 3.5 Checkpoints, Lifecycle, Handover, Crash Recovery, and Cleanup
 
@@ -117,12 +117,12 @@ Properties this design relies on:
 
 History keeps terminal output on disk beyond the life of the terminal, including any secret that gets printed. `docs/security.md` already warns that saved screens may contain secrets; this plan lengthens how long they exist, so it adds hard limits:
 
-| Setting | Proposed default | Effect |
+| Setting | Default | Effect |
 | --- | --- | --- |
-| `history_disk_mb` (per terminal) | 256 | Oldest whole segments are evicted past this size; `0` turns history off for that terminal |
-| `history_disk_total_mb` (all terminals) | 4096 | Past this size, the oldest segments of finished terminals go first, then of live ones |
+| `history_disk_mb` (per terminal) | 256 | Oldest whole segments are evicted past this size, checked after every write; `0` turns history off for that terminal |
+| `history_disk_total_mb` (all terminals) | 4096 | Past this size, the oldest segments of finished terminals go first (the least recently written first), then of live ones; checked every 15 seconds |
 | Write buffer (open and sealed batches) | 8 MiB of encoded lines per terminal | If the writer cannot keep up (slow disk) or keeps failing (disk full, permission), the buffer fills. The core never waits: new lines that cannot be buffered are dropped **before** they get a `seq`, the next line that fits is flagged `GAP_BEFORE`, and `metrics.state` reports `"gap"` until writes succeed again |
 
-`security.md` must describe the new directory, the limits, and that `terminal.rm` deletes the history.
+Both limits delete whole segments only, and the newest segment of every terminal always stays, so a limit is met to within one segment. Segments are a quarter of `history_disk_mb`, between 1 and 16 MiB, so a small limit keeps small segments. `history_disk_total_mb = 0` is taken literally: every terminal keeps only its newest segment. A limit is read when a terminal's history is first opened, so changing `history_disk_mb` reaches running terminals after a core restart; a finished terminal is trimmed by the total limit only. `security.md` describes the directory, the limits, and that `terminal.rm` deletes the history.
 
 The history lives only in `dogr-backend`'s own state folder. An installed upstream `herdr-core` keeps its state elsewhere and writes no history, so these limits never count it and `terminal.rm` never touches it.

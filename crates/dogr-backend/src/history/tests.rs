@@ -287,3 +287,68 @@ fn a_cut_survives_a_reopen() {
     assert_eq!(history.visible_from(), 3, "the bound is kept");
     assert_eq!(texts(&history.read(0, 10).unwrap()), ["old0", "old1", "old2", "new"], "the lines stay stored");
 }
+
+/// Bytes all files in a history folder take.
+fn folder_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum()
+}
+
+#[test]
+fn a_terminal_over_its_disk_limit_loses_its_oldest_segments_and_keeps_counting() {
+    let scratch = Scratch::new();
+    // Five lines fill a segment (248 bytes), so 600 bytes keep two whole segments.
+    let opts = Options { segment_bytes: 100, disk_bytes: 600, ..quick() };
+    let history = History::open(&scratch.dir(), opts.clone()).unwrap();
+    for i in 0..60 {
+        history.push(line(&format!("line number {i:02}")));
+    }
+    assert!(history.wait(Duration::from_secs(5)));
+    let first = history.first_seq();
+    assert!(first > 0 && first.is_multiple_of(5), "whole segments only, the oldest first: {first}");
+    assert!(folder_bytes(&scratch.dir()) <= 600, "{} bytes left", folder_bytes(&scratch.dir()));
+    assert_eq!(history.visible_from(), first);
+    let kept = history.read(0, 100).unwrap();
+    assert_eq!(kept.iter().map(|l| l.seq).collect::<Vec<_>>(), (first..60).collect::<Vec<_>>());
+    assert_eq!(kept.last().unwrap().text, "line number 59");
+    // A seq is never reused.
+    assert_eq!(history.push(line("after")), Some(60));
+    drop(history);
+    let reopened = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!(reopened.next_seq(), 61, "the count survives a reopen");
+    // However small the limit, the newest segment stays.
+    let mut store = reopened;
+    store.evict_over(0).unwrap();
+    assert_eq!(store.starts().len(), 1);
+    assert_eq!(store.next_seq(), 61);
+}
+
+#[test]
+fn a_reader_skips_a_segment_evicted_under_it() {
+    let scratch = Scratch::new();
+    let opts = Options { segment_bytes: 100, ..Options::default() };
+    let mut store = Store::open(&scratch.dir(), &opts).unwrap();
+    let all: Vec<Line> = (0..20).map(|i| line(&format!("line number {i:02}"))).collect();
+    store.append(&all.iter().collect::<Vec<_>>()).unwrap();
+    // The reader listed the segments, then the oldest was evicted.
+    let listed = store.starts().to_vec();
+    store.evict_before(5).unwrap();
+    assert_eq!(store.starts()[0], 5);
+    let got = store::read_disk(&scratch.dir(), &listed, 20, 0, 20).unwrap();
+    assert_eq!(got.iter().map(|l| l.seq).collect::<Vec<_>>(), (5..20).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_segment_half_deleted_by_a_crash_is_finished_on_reopen() {
+    let scratch = Scratch::new();
+    let opts = Options { segment_bytes: 100, ..Options::default() };
+    let mut store = Store::open(&scratch.dir(), &opts).unwrap();
+    let all: Vec<Line> = (0..20).map(|i| line(&format!("line number {i:02}"))).collect();
+    store.append(&all.iter().collect::<Vec<_>>()).unwrap();
+    drop(store);
+    // Eviction deletes `.idx` first; the crash came right after it.
+    std::fs::remove_file(scratch.dir().join("seg_0.idx")).unwrap();
+    let store = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!(store.starts()[0], 5);
+    assert_eq!(store.next_seq(), 20);
+    assert!(!segment_files(&scratch.dir()).iter().any(|n| n.starts_with("seg_0.")));
+}

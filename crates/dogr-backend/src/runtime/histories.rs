@@ -2,6 +2,7 @@
 //! The storage itself is in `history/`; the design is in `docs/dogr-backend/storage.md`.
 
 use super::{Core, State};
+use crate::history::limits::{self, Owner};
 use crate::history::{History, Options, Start, Tap};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -10,6 +11,10 @@ use std::time::{Duration, Instant};
 
 /// The longest a restart or stop waits for histories to reach the disk.
 const SETTLE: Duration = Duration::from_secs(5);
+
+/// How often the disk limit over all terminals' histories is checked. Each terminal's own limit is kept by its
+/// writer as it writes; this one only has to stop the sum from growing for long.
+const TRIM: Duration = Duration::from_secs(15);
 
 /// How long a terminal's output must pause before its buffered lines are written and fsynced, and how often that is
 /// looked at. A core that dies loses at most the lines of the last `QUIET` of a busy terminal.
@@ -28,7 +33,9 @@ impl Core {
     /// * `create` - open an empty history for a terminal that has none; false opens only what is on disk (a
     ///   finished terminal read after a restart must not leave a folder behind).
     ///
-    /// Returns `None` when there is no history, or it cannot be opened (reported on stderr).
+    /// Returns `None` when there is no history, it cannot be opened (reported on stderr), or `history_disk_mb = 0`
+    /// has history off (a history that is already open stays open until its terminal ends).
+    // TEST: tests/history.rs[a_zero_disk_limit_stores_no_history]
     pub(crate) fn history(&self, st: &mut State, id: u32, create: bool) -> Option<Arc<History>> {
         if let Some(open) = st.histories.get(&id) {
             return Some(open.clone());
@@ -37,7 +44,13 @@ impl Core {
         if !create && !dir.is_dir() {
             return None;
         }
-        match History::open(&dir, Options::default()) {
+        // Off: nothing is recorded and nothing read. What an earlier run stored stays on disk until the terminal
+        // is removed.
+        let disk = self.settings().history_disk_bytes();
+        if disk == 0 {
+            return None;
+        }
+        match History::open(&dir, Options::limited(disk)) {
             Ok(history) => {
                 let history = Arc::new(history);
                 st.histories.insert(id, history.clone());
@@ -112,6 +125,34 @@ impl Core {
             }
         })
         .await;
+    }
+
+    /// One pass of the disk limit over all terminals' histories (`history_disk_total_mb`): see `history::limits`.
+    /// Waits for the disk, so call it off the async threads.
+    // TEST: history/limits.rs[tests::a_pass_trims_open_and_closed_histories]
+    pub(crate) fn trim_histories(&self) {
+        let limit = self.settings().history_disk_total_bytes();
+        // Only the list is made under the lock; the disk work is not.
+        let owners: Vec<Owner> = {
+            let st = self.lock();
+            let owner = |(&id, t): (&u32, &crate::terminals::Terminal)| Owner {
+                dir: self.history_dir(id),
+                live: t.is_live(),
+                history: st.histories.get(&id).cloned(),
+            };
+            st.reg.terminals.iter().map(owner).collect()
+        };
+        limits::trim(&owners, limit);
+    }
+
+    /// Run for the life of the core: keep all histories together under `history_disk_total_mb`.
+    pub(crate) async fn trim_histories_often(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(TRIM);
+        loop {
+            tick.tick().await;
+            let core = self.clone();
+            let _ = tokio::task::spawn_blocking(move || core.trim_histories()).await;
+        }
     }
 
     /// Run for the life of the core: write the lines of every terminal whose output paused, so a quiet terminal's

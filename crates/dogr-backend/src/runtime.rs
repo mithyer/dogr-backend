@@ -412,6 +412,9 @@ impl Core {
             tap.finish(screen);
         }
         st.taps.remove(&id);
+        // Nothing writes to a finished terminal's history any more: let go of it so its writer thread ends (dropping
+        // it writes what is left). It opens again if the terminal is respawned.
+        st.histories.remove(&id);
         self.queue_resize_paints(st, id, None);
         for v in st.viewers.remove(&id).unwrap_or_default() {
             v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));

@@ -5,7 +5,7 @@
 //! drops lines before they get a `seq` instead. All disk work happens on the writer thread.
 
 use super::store::{self, Store};
-use super::{BATCH_BYTES, BATCH_LINES, BUFFER_CAP, Line, SEGMENT_BYTES, Stored, flags};
+use super::{BATCH_BYTES, BATCH_LINES, BUFFER_CAP, DISK_BYTES, Line, MIN_SEGMENT_BYTES, SEGMENT_BYTES, Stored, flags};
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 pub struct Options {
     /// A segment closes at this many `.text` + `.style` bytes.
     pub segment_bytes: u64,
+    /// The most bytes one terminal's segments may hold on disk. Past it the oldest whole segments are deleted, but
+    /// the newest always stays, so the limit is met to within one segment.
+    pub disk_bytes: u64,
     /// Most encoded bytes the open and sealed batches may hold together.
     pub buffer_cap: usize,
     /// First wait after a failed write; doubles up to `retry_max`.
@@ -30,9 +33,25 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             segment_bytes: SEGMENT_BYTES,
+            disk_bytes: DISK_BYTES,
             buffer_cap: BUFFER_CAP,
             retry_first: Duration::from_secs(1),
             retry_max: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Options {
+    /// The defaults with a terminal disk limit. Segments shrink with it (a quarter of the limit, 1 MiB at least), so
+    /// a small limit is not overshot by a whole 16 MiB segment.
+    ///
+    /// * `disk_bytes` - the most bytes one terminal's history may take on disk.
+    // TEST: history/tests.rs[a_terminal_over_its_disk_limit_loses_its_oldest_segments_and_keeps_counting]
+    pub fn limited(disk_bytes: u64) -> Options {
+        Options {
+            segment_bytes: (disk_bytes / 4).clamp(MIN_SEGMENT_BYTES, SEGMENT_BYTES),
+            disk_bytes,
+            ..Options::default()
         }
     }
 }
@@ -96,6 +115,8 @@ impl Shared {
 enum Msg {
     Wake,
     Stop,
+    /// Delete the whole segments that start before this seq (the global limit, see `limits.rs`).
+    Evict(u64),
 }
 
 /// The history of one terminal: the write buffer, the writer thread and the reader view. Dropping it flushes
@@ -312,6 +333,15 @@ impl History {
         Ok(out)
     }
 
+    /// Ask the writer to delete the whole segments that start before `seq`, without waiting. The newest segment
+    /// stays. Used by the global limit; the per-terminal one is applied by the writer itself.
+    ///
+    /// * `seq` - the first seq to keep, as far as whole segments allow.
+    // TEST: history/limits.rs[tests::a_pass_trims_open_and_closed_histories]
+    pub fn evict_before(&self, seq: u64) {
+        self.tx.send(Msg::Evict(seq)).ok();
+    }
+
     /// Delete the history without waiting: the buffer is dropped and the writer thread removes the folder when it
     /// wakes (`terminal.rm`, called with the core lock held). Reads stay possible until the folder is gone.
     // TEST: history/tests.rs[discarding_returns_at_once_and_the_writer_deletes_the_folder]
@@ -364,14 +394,8 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
     let mut delay = shared.opts.retry_first;
     loop {
         let failing = shared.lock().failing;
-        let stop = if failing {
-            match rx.recv_timeout(delay) {
-                Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => true,
-                Ok(Msg::Wake) | Err(RecvTimeoutError::Timeout) => false,
-            }
-        } else {
-            matches!(rx.recv(), Ok(Msg::Stop) | Err(_))
-        };
+        let msg = if failing { rx.recv_timeout(delay) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let stop = matches!(msg, Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected));
         // The sealed deque, not the message, says what is left to write.
         let batches: Vec<Arc<Batch>> = {
             let inner = shared.lock();
@@ -382,8 +406,12 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
             }
             inner.sealed.iter().cloned().collect()
         };
+        if let Ok(Msg::Evict(seq)) = msg {
+            report(&shared.dir, store.evict_before(seq));
+            shared.lock().starts = store.starts().to_vec();
+        }
         if !batches.is_empty() {
-            let result = write_batches(&mut store, &batches);
+            let result = write_batches(&mut store, &batches, shared.opts.disk_bytes, &shared.dir);
             shared.writes.store(store.writes, std::sync::atomic::Ordering::Relaxed);
             let mut inner = shared.lock();
             // Pop the batches that are wholly on disk; a half-written one stays and is resumed.
@@ -410,8 +438,20 @@ fn encoded_size(line: &Line) -> usize {
     line.text.len() + 1 + line.style.len() + store::RECORD_LEN as usize
 }
 
-/// Append the batches to the store, skipping lines an earlier, half-failed attempt already wrote.
-fn write_batches(store: &mut Store, batches: &[Arc<Batch>]) -> io::Result<()> {
+/// Say on stderr that old segments could not be deleted. That is not a failed write: nothing is lost, the folder is
+/// only bigger than allowed until the next try.
+fn report(dir: &Path, result: io::Result<()>) {
+    if let Err(e) = result {
+        let _ = writeln!(io::stderr(), "core: history not trimmed in {}: {e}", dir.display());
+    }
+}
+
+/// Append the batches to the store, skipping lines an earlier, half-failed attempt already wrote, then delete the
+/// oldest segments past the terminal's limit.
+///
+/// * `disk_bytes` - the terminal's disk limit.
+/// * `dir` - the history folder, for the message when deleting fails.
+fn write_batches(store: &mut Store, batches: &[Arc<Batch>], disk_bytes: u64, dir: &Path) -> io::Result<()> {
     let have = store.next_seq();
     let lines: Vec<&Line> = batches
         .iter()
@@ -423,5 +463,6 @@ fn write_batches(store: &mut Store, batches: &[Arc<Batch>]) -> io::Result<()> {
     if batches.iter().any(|b| b.sync) {
         store.sync()?;
     }
+    report(dir, store.evict_over(disk_bytes));
     Ok(())
 }

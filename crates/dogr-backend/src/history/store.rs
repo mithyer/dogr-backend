@@ -85,11 +85,20 @@ struct Active {
     dirty: bool,
 }
 
+impl Active {
+    /// Bytes the three files hold (the `.idx` has a record per line).
+    fn bytes(&self) -> u64 {
+        self.text_end + self.style_end + HEADER_LEN + self.records * RECORD_LEN
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
     segment_bytes: u64,
     /// `start_seq` of every segment, oldest first.
     starts: Vec<u64>,
+    /// Bytes each segment holds on disk (its three files), parallel to `starts`.
+    sizes: Vec<u64>,
     next_seq: u64,
     active: Option<Active>,
     /// `write_all` calls made so far (tests check a burst costs a few).
@@ -104,10 +113,17 @@ impl Store {
     /// * `opts` - segment size.
     ///
     /// Returns the store, whose `next_seq` is the seq after the last complete line on disk.
-    // TEST: history/tests.rs[a_torn_tail_is_cut_back_to_the_last_complete_line, a_segment_without_lines_is_dropped_when_reopened]
+    // TEST: history/tests.rs[a_torn_tail_is_cut_back_to_the_last_complete_line, a_segment_without_lines_is_dropped_when_reopened, a_segment_half_deleted_by_a_crash_is_finished_on_reopen]
     pub fn open(dir: &Path, opts: &Options) -> io::Result<Store> {
         crate::platform::private_dir(dir)?;
         let mut starts = scan(dir)?;
+        // Eviction deletes `.idx` first. A crash in between leaves the oldest segment without it: finish the job.
+        while starts.len() > 1 && !path(dir, starts[0], "idx").exists() {
+            for ext in ["text", "style"] {
+                remove_if_there(&path(dir, starts[0], ext))?;
+            }
+            starts.remove(0);
+        }
         let mut next_seq = 0;
         while let Some(&last) = starts.last() {
             let records = cut_back(dir, last)?;
@@ -122,10 +138,12 @@ impl Store {
                 break;
             }
         }
+        let sizes = starts.iter().map(|&start| size_of(dir, start)).collect::<io::Result<Vec<u64>>>()?;
         Ok(Store {
             dir: dir.to_path_buf(),
             segment_bytes: opts.segment_bytes,
             starts,
+            sizes,
             next_seq,
             active: None,
             writes: 0,
@@ -165,6 +183,8 @@ impl Store {
             let (run, tail) = rest.split_at(taken);
             self.writes += write_run(active, run)?;
             self.next_seq += run.len() as u64;
+            // The segment being written is the newest one.
+            *self.sizes.last_mut().expect("a segment is open") = active.bytes();
             rest = tail;
             if active.text_end + active.style_end >= self.segment_bytes {
                 let done = self.active.take().expect("active");
@@ -201,8 +221,97 @@ impl Store {
         };
         let (text, style, idx) = (open("text", KIND_TEXT)?, open("style", KIND_STYLE)?, open("idx", KIND_IDX)?);
         self.starts.push(start);
+        self.sizes.push(3 * HEADER_LEN);
         Ok(Active { idx, text, style, text_end: HEADER_LEN, style_end: HEADER_LEN, records: 0, dirty: false })
     }
+
+    /// Bytes all segments hold on disk.
+    pub fn bytes(&self) -> u64 {
+        self.sizes.iter().sum()
+    }
+
+    /// Delete the oldest whole segments until the rest fits `limit` bytes. The newest segment always stays, so a
+    /// limit under one segment is met to within that segment. `seq` is not touched: it never goes back.
+    ///
+    /// * `limit` - the most bytes the segments may hold.
+    // TEST: history/tests.rs[a_terminal_over_its_disk_limit_loses_its_oldest_segments_and_keeps_counting]
+    pub fn evict_over(&mut self, limit: u64) -> io::Result<()> {
+        while self.starts.len() > 1 && self.bytes() > limit {
+            self.drop_oldest()?;
+        }
+        Ok(())
+    }
+
+    /// Delete the whole segments that start before `seq` (never the newest).
+    ///
+    /// * `seq` - the first seq to keep, as far as whole segments allow.
+    // TEST: history/limits.rs[tests::a_pass_trims_open_and_closed_histories], history/tests.rs[a_reader_skips_a_segment_evicted_under_it]
+    pub fn evict_before(&mut self, seq: u64) -> io::Result<()> {
+        while self.starts.len() > 1 && self.starts[0] < seq {
+            self.drop_oldest()?;
+        }
+        Ok(())
+    }
+
+    /// Delete the oldest segment's files. `.idx` goes first: a reader needs it, so one that arrives mid-delete finds
+    /// nothing instead of a half-empty segment.
+    fn drop_oldest(&mut self) -> io::Result<()> {
+        for ext in ["idx", "text", "style"] {
+            remove_if_there(&path(&self.dir, self.starts[0], ext))?;
+        }
+        self.starts.remove(0);
+        self.sizes.remove(0);
+        Ok(())
+    }
+}
+
+/// What each segment of a history folder holds, for judging all folders together.
+pub struct Segment {
+    /// `start_seq` of the segment.
+    pub start: u64,
+    /// Bytes its three files take.
+    pub bytes: u64,
+    /// When it was last written, the age the global limit goes by.
+    pub modified: std::time::SystemTime,
+}
+
+/// The segments in a history folder, oldest first, without opening any of them for writing.
+///
+/// * `dir` - the terminal's history folder; a missing one has no segments.
+///
+/// Returns each segment's size and last write time.
+// TEST: history/limits.rs[the_global_limit_evicts_finished_terminals_first_and_oldest_first]
+pub fn segments(dir: &Path) -> io::Result<Vec<Segment>> {
+    let starts = match scan(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        starts => starts?,
+    };
+    let mut out = Vec::with_capacity(starts.len());
+    for start in starts {
+        let modified = match std::fs::metadata(path(dir, start, "idx")) {
+            Ok(m) => m.modified()?,
+            // Evicted since the listing.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        out.push(Segment { start, bytes: size_of(dir, start)?, modified });
+    }
+    Ok(out)
+}
+
+/// Delete the whole segments of a folder nobody writes to that start before `seq` (never the newest).
+///
+/// * `dir` - the terminal's history folder.
+/// * `seq` - the first seq to keep, as far as whole segments allow.
+// TEST: history/limits.rs[the_global_limit_evicts_finished_terminals_first_and_oldest_first]
+pub fn evict_dir_before(dir: &Path, seq: u64) -> io::Result<()> {
+    let starts = scan(dir)?;
+    for &start in starts.iter().take(starts.len().saturating_sub(1)).take_while(|&&s| s < seq) {
+        for ext in ["idx", "text", "style"] {
+            remove_if_there(&path(dir, start, ext))?;
+        }
+    }
+    Ok(())
 }
 
 /// Write one run of lines to the active segment; returns the `write_all` calls made.
@@ -277,6 +386,11 @@ fn len_of(file: &Path) -> io::Result<u64> {
     }
 }
 
+/// Bytes the three files of segment `start` take (a missing file counts as none).
+fn size_of(dir: &Path, start: u64) -> io::Result<u64> {
+    ["idx", "text", "style"].iter().map(|ext| len_of(&path(dir, start, ext))).sum()
+}
+
 /// Check a file's header: a short file is a torn creation, a wrong one is not ours.
 fn header_ok(file: &Path, kind: u8, start: u64) -> io::Result<bool> {
     let mut got = [0u8; HEADER_LEN as usize];
@@ -334,8 +448,9 @@ fn cut_back(dir: &Path, start: u64) -> io::Result<u64> {
 /// * `from`, `to` - the half-open range; the part below the first segment is skipped.
 ///
 /// Returns the lines in seq order. Takes no lock: a segment only grows, and the caller passes an `end` that is
-/// already fully on disk.
-// TEST: history/tests.rs[segments_rotate_and_reads_cross_them]
+/// already fully on disk. A segment evicted since the caller listed them is skipped: eviction only takes the oldest,
+/// so what is returned is still one run that ends at the same line.
+// TEST: history/tests.rs[segments_rotate_and_reads_cross_them, a_reader_skips_a_segment_evicted_under_it]
 pub fn read_disk(dir: &Path, starts: &[u64], end: u64, from: u64, to: u64) -> io::Result<Vec<Stored>> {
     let mut out = Vec::new();
     for (i, &seg) in starts.iter().enumerate() {
@@ -344,27 +459,37 @@ pub fn read_disk(dir: &Path, starts: &[u64], end: u64, from: u64, to: u64) -> io
         if lo >= hi {
             continue;
         }
-        let mut idx = File::open(path(dir, seg, "idx"))?;
-        idx.seek(SeekFrom::Start(HEADER_LEN + (lo - seg) * RECORD_LEN))?;
-        let mut raw = vec![0u8; ((hi - lo) * RECORD_LEN) as usize];
-        idx.read_exact(&mut raw)?;
-        let records: Vec<Record> = raw.chunks_exact(RECORD_LEN as usize).map(Record::decode).collect();
-        // Lines are contiguous in `.text`: read them with one call.
-        let (first, last) = (&records[0], &records[records.len() - 1]);
-        let mut text = vec![0u8; (last.ends().0 - u64::from(first.text_off)) as usize];
-        let mut file = File::open(path(dir, seg, "text"))?;
-        file.seek(SeekFrom::Start(u64::from(first.text_off)))?;
-        file.read_exact(&mut text)?;
-        for (n, r) in records.iter().enumerate() {
-            let at = (r.text_off - first.text_off) as usize;
-            let line = &text[at..at + r.text_len as usize - 1];
-            out.push(Stored {
-                seq: lo + n as u64,
-                flags: r.flags,
-                display_cols: r.display_cols,
-                text: String::from_utf8_lossy(line).into_owned(),
-            });
+        match read_segment(dir, seg, lo, hi) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            lines => out.extend(lines?),
         }
+    }
+    Ok(out)
+}
+
+/// Read lines `lo..hi` (seq) of the segment that starts at `seg`.
+fn read_segment(dir: &Path, seg: u64, lo: u64, hi: u64) -> io::Result<Vec<Stored>> {
+    let mut idx = File::open(path(dir, seg, "idx"))?;
+    idx.seek(SeekFrom::Start(HEADER_LEN + (lo - seg) * RECORD_LEN))?;
+    let mut raw = vec![0u8; ((hi - lo) * RECORD_LEN) as usize];
+    idx.read_exact(&mut raw)?;
+    let records: Vec<Record> = raw.chunks_exact(RECORD_LEN as usize).map(Record::decode).collect();
+    // Lines are contiguous in `.text`: read them with one call.
+    let (first, last) = (&records[0], &records[records.len() - 1]);
+    let mut text = vec![0u8; (last.ends().0 - u64::from(first.text_off)) as usize];
+    let mut file = File::open(path(dir, seg, "text"))?;
+    file.seek(SeekFrom::Start(u64::from(first.text_off)))?;
+    file.read_exact(&mut text)?;
+    let mut out = Vec::with_capacity(records.len());
+    for (n, r) in records.iter().enumerate() {
+        let at = (r.text_off - first.text_off) as usize;
+        let line = &text[at..at + r.text_len as usize - 1];
+        out.push(Stored {
+            seq: lo + n as u64,
+            flags: r.flags,
+            display_cols: r.display_cols,
+            text: String::from_utf8_lossy(line).into_owned(),
+        });
     }
     Ok(out)
 }

@@ -85,7 +85,8 @@ minutes and leaves the program running; use the address it prints.
 
 ## Steer or unstick an agent
 
-`dgrn read <t>` shows its screen. `blocked` means a person is needed: read the
+`dgrn read <t>` shows its screen; `--lines N` reaches back past it into the
+stored history, as far as `history_disk_mb` keeps it. `blocked` means a person is needed: read the
 question and ask your user; don't answer permission prompts yourself.
 `dgrn keys <t> ...` presses keys, `dgrn interrupt <t>` stops its current turn.
 `dgrn get <t>` shows one terminal's state, `dgrn attach <t>` lets a person take

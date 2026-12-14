@@ -27,6 +27,12 @@ pub struct Config {
     pub headless: Option<String>,
     /// Scrollback kept per live terminal, in MB (default 5).
     pub history_mb: Option<f64>,
+    /// Disk one terminal's stored history may take, in MB; the oldest part is deleted past it (default 256).
+    /// `0` stores no history for terminals started or adopted afterwards.
+    pub history_disk_mb: Option<f64>,
+    /// Disk all terminals' stored histories may take together, in MB (default 4096). Past it the oldest history of
+    /// finished terminals goes first, then of running ones; each terminal keeps its newest segment.
+    pub history_disk_total_mb: Option<f64>,
     /// After a kept program is lost, show its last saved screen above its replacement (default off).
     pub restore_screen: Option<bool>,
     /// Where the core listens (default under $XDG_RUNTIME_DIR). `DGRN_SOCKET` wins.
@@ -76,6 +82,18 @@ impl Config {
         (self.history_mb.unwrap_or(5.0).max(0.0) * 1024.0 * 1024.0) as usize
     }
 
+    /// The per-terminal disk limit of stored history, in bytes; `0` means no history.
+    // TEST: config.rs[tests::history_disk_limits_default_and_take_megabytes]
+    pub fn history_disk_bytes(&self) -> u64 {
+        mb_to_bytes(self.history_disk_mb, crate::history::DISK_BYTES)
+    }
+
+    /// The disk limit of all stored histories together, in bytes.
+    // TEST: config.rs[tests::history_disk_limits_default_and_take_megabytes]
+    pub fn history_disk_total_bytes(&self) -> u64 {
+        mb_to_bytes(self.history_disk_total_mb, crate::history::DISK_TOTAL_BYTES)
+    }
+
     pub fn cloud_url(&self) -> String {
         self.cloud_url
             .as_deref()
@@ -84,6 +102,11 @@ impl Config {
             .unwrap_or(crate::network::DEFAULT_CLOUD_URL)
             .to_string()
     }
+}
+
+/// Megabytes from the file as bytes: a missing or non-finite value gives `default`, a negative one `0`.
+fn mb_to_bytes(mb: Option<f64>, default: u64) -> u64 {
+    mb.filter(|mb| mb.is_finite()).map_or(default, |mb| (mb.max(0.0) * 1024.0 * 1024.0) as u64)
 }
 
 fn invalid(message: String) -> RpcError {
@@ -150,6 +173,16 @@ mod tests {
                 assert!(toml::from_str::<Config>(&format!("{setting} = {value}")).is_err());
             }
         }
+    }
+
+    #[test]
+    fn history_disk_limits_default_and_take_megabytes() {
+        let none = Config::default();
+        assert_eq!((none.history_disk_bytes(), none.history_disk_total_bytes()), (256 << 20, 4096 << 20));
+        let c: Config = toml::from_str("history_disk_mb = 0.5\nhistory_disk_total_mb = 0").unwrap();
+        assert_eq!((c.history_disk_bytes(), c.history_disk_total_bytes()), (512 << 10, 0));
+        let c: Config = toml::from_str("history_disk_mb = -3\nhistory_disk_total_mb = nan").unwrap();
+        assert_eq!((c.history_disk_bytes(), c.history_disk_total_bytes()), (0, 4096 << 20));
     }
 
     #[test]

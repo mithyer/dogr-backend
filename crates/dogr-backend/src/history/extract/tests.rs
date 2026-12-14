@@ -245,3 +245,30 @@ fn clearing_scrollback_asks_for_a_cut_even_when_nothing_was_lost_and_even_when_s
     rig.feed(b"c", 512);
     assert!(rig.extractor.take_cut(), "RIS split in two");
 }
+
+#[test]
+fn the_placement_of_the_mark_survives_a_rebuilt_screen() {
+    let scrolled: String = (0..30).map(|i| format!("line {i}\r\n")).collect();
+    let wrapping = format!("{scrolled}a line that is longer than twenty columns and still growing");
+    for (name, before) in [("empty", ""), ("on screen", "a\r\nb\r\n"), ("scrolled", &scrolled), ("wrapping", &wrapping)]
+    {
+        let mut rig = Rig::new(20, 4, 1 << 20);
+        rig.feed(before.as_bytes(), 7);
+        // Take a checkpoint of the screen, rebuild a screen from it and put an extractor on it where the first
+        // one stands.
+        let place = rig.extractor.placement(&rig.screen);
+        let mut rebuilt = Terminal::new(20, 4, 1 << 20);
+        rebuilt.write(&rig.screen.checkpoint_primary(place.pending_rows));
+        let mut extractor = Extractor::placed(&mut rebuilt, place).unwrap();
+        // The same output afterwards exports the same lines from both.
+        let exported = rig.lines.len();
+        let more = " and then it ends\r\nnext\r\nnext line that wraps around the width of this screen\r\n".repeat(5);
+        rig.feed(more.as_bytes(), 7);
+        let mut got = Vec::new();
+        for chunk in more.as_bytes().chunks(7) {
+            rebuilt.write(chunk);
+            extractor.run(&mut rebuilt, chunk, &mut |l| got.push(String::from_utf8(l.text).unwrap()));
+        }
+        assert_eq!(got, rig.texts()[exported..], "{name}");
+    }
+}

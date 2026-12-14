@@ -21,7 +21,10 @@ pub const FILE: &str = "ckpt";
 pub const RESIZE_DELAY: Duration = Duration::from_millis(100);
 
 /// Bytes between the header and the payload.
-const FIXED_LEN: usize = 2 + 2 + 8 + 4 + 4 + 1 + 4;
+const FIXED_LEN: usize = 2 + 2 + 8 + 4 + 4 + 1 + 4 + 4;
+/// Bits of the flags byte.
+const ALT_SCREEN: u8 = 1 << 0;
+const ALT_PAINTED: u8 = 1 << 1;
 
 /// One checkpoint: what is needed to rebuild a screen and where to continue from.
 // TEST: history/ckpt/tests.rs[a_checkpoint_survives_a_round_trip_through_the_file]
@@ -39,11 +42,17 @@ pub struct Ckpt {
     pub pending_rows: u32,
     /// The active-screen row where export continues when `pending_rows` is 0.
     pub ref_row: u32,
-    /// The screen was on the alternate buffer when taken. The payload then holds the primary screen hidden behind it
-    /// (when the size allowed it), then the alternate one.
+    /// The screen was on the alternate buffer when taken. The payload then holds the primary screen hidden behind it.
     pub alt_screen: bool,
+    /// The payload also paints the alternate screen. False when it was resized after the program entered it: the
+    /// payload is the hidden primary screen at its old size (`cols` x `rows`) and the alternate one is not in it.
+    pub alt_painted: bool,
     /// The bytes that rebuild the screen.
     pub payload: Vec<u8>,
+    /// How much of `payload` rebuilds the primary screen: when the alternate screen is painted too, that comes
+    /// after. A run that continues exporting needs the primary screen alone first, because the alternate one has no
+    /// scrollback to place the mark in.
+    pub primary_len: u32,
 }
 
 /// Why a checkpoint was taken; it decides when it may be written.
@@ -68,7 +77,8 @@ impl Ckpt {
         out.extend_from_slice(&self.holder_raw_offset.to_le_bytes());
         out.extend_from_slice(&self.pending_rows.to_le_bytes());
         out.extend_from_slice(&self.ref_row.to_le_bytes());
-        out.push(u8::from(self.alt_screen));
+        out.push(if self.alt_screen { ALT_SCREEN } else { 0 } | if self.alt_painted { ALT_PAINTED } else { 0 });
+        out.extend_from_slice(&self.primary_len.to_le_bytes());
         out.extend_from_slice(&(self.payload.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.payload);
         out
@@ -91,8 +101,8 @@ impl Ckpt {
         }
         let body = &bytes[head..];
         let u32_at = |at: usize| u32::from_le_bytes(body[at..at + 4].try_into().expect("4 bytes"));
-        let payload_len = u32_at(FIXED_LEN - 4) as usize;
-        if body.len() - FIXED_LEN != payload_len {
+        let (primary_len, payload_len) = (u32_at(FIXED_LEN - 8), u32_at(FIXED_LEN - 4) as usize);
+        if body.len() - FIXED_LEN != payload_len || primary_len as usize > payload_len {
             return Err(bad("has a payload of the wrong length"));
         }
         Ok(Ckpt {
@@ -102,8 +112,10 @@ impl Ckpt {
             holder_raw_offset: u64::from_le_bytes(body[4..12].try_into().expect("8 bytes")),
             pending_rows: u32_at(12),
             ref_row: u32_at(16),
-            alt_screen: body[20] != 0,
+            alt_screen: body[20] & ALT_SCREEN != 0,
+            alt_painted: body[20] & ALT_PAINTED != 0,
             payload: body[FIXED_LEN..].to_vec(),
+            primary_len,
         })
     }
 }

@@ -11,7 +11,9 @@ fn ckpt(committed: u64) -> Ckpt {
         pending_rows: 3,
         ref_row: 7,
         alt_screen: true,
+        alt_painted: false,
         payload: b"\x1b[?7hpayload".to_vec(),
+        primary_len: 6,
     }
 }
 

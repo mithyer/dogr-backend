@@ -56,6 +56,11 @@ enum Seq {
 }
 
 impl Relay {
+    /// How many bytes of an escape sequence are held back: fed to the relay, not yet given to the screen.
+    pub fn held_len(&self) -> usize {
+        self.held.len()
+    }
+
     /// Before a viewer attaches, leave mode 2048 reports to the viewer.
     pub fn take_responses(screen: &mut Screen) -> Vec<u8> {
         without_resize_reports(&screen.take_responses())

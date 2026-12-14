@@ -16,6 +16,17 @@ use super::line::encode;
 use super::{Line, flags};
 use ghostty_vt::{Terminal as Screen, TrackedRef};
 
+/// Where the first row that is not exported yet sits relative to the active screen. A checkpoint stores it, so a
+/// screen rebuilt from the checkpoint gets its mark back (`Extractor::placed`).
+// TEST: history/extract/tests.rs[the_placement_of_the_mark_survives_a_rebuilt_screen]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// How many scrollback rows, counted up from the active screen, are not exported yet.
+    pub pending_rows: u32,
+    /// When none are: the active-screen row where export continues.
+    pub ref_row: u32,
+}
+
 /// The extractor of one terminal.
 // TEST: history/extract/tests.rs
 pub struct Extractor {
@@ -78,6 +89,20 @@ impl Extractor {
         Self::at(screen, row)
     }
 
+    /// Continue on a screen rebuilt from a checkpoint: the mark goes where `placement` said it was.
+    ///
+    /// * `screen` - the rebuilt screen, on its primary buffer, holding exactly the scrollback the checkpoint carried.
+    /// * `placement` - what [`Extractor::placement`] returned when the checkpoint was taken.
+    ///
+    /// Returns `None` when the screen cannot track a row.
+    // TEST: history/extract/tests.rs[the_placement_of_the_mark_survives_a_rebuilt_screen]
+    pub fn placed(screen: &mut Screen, placement: Placement) -> Option<Extractor> {
+        let sb = screen.scrollback_rows();
+        let row =
+            if placement.pending_rows > 0 { sb.saturating_sub(placement.pending_rows) } else { sb + placement.ref_row };
+        Self::at(screen, row)
+    }
+
     fn at(screen: &mut Screen, row: u32) -> Option<Extractor> {
         screen.set_resize_pull_scrollback(false);
         Some(Extractor {
@@ -95,6 +120,20 @@ impl Extractor {
     /// * `screen` - the screen the extractor runs on.
     pub fn row(&self, screen: &Screen) -> Option<u32> {
         screen.tracked_row(&self.mark)
+    }
+
+    /// Where the mark sits now. Call it while the screen is on its primary buffer: the alternate one hides the rows.
+    ///
+    /// * `screen` - the screen the extractor runs on.
+    // TEST: history/extract/tests.rs[the_placement_of_the_mark_survives_a_rebuilt_screen]
+    pub fn placement(&self, screen: &Screen) -> Placement {
+        let sb = screen.scrollback_rows();
+        match screen.tracked_row(&self.mark) {
+            Some(row) if row < sb => Placement { pending_rows: sb - row, ref_row: 0 },
+            Some(row) => Placement { pending_rows: 0, ref_row: row - sb },
+            // A lost mark goes to the top of the active screen at the next run (see the module doc).
+            None => Placement::default(),
+        }
     }
 
     /// Say that the lines before the next one are missing from the store (a screen rebuilt from replay).

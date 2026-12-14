@@ -1,0 +1,60 @@
+# dogr-backend: Concurrency, Transport and Sizing
+
+> Part of the [dogr-backend design](README.md). Sections [5](#5-concurrency-transport-remote-routing-and-compatibility) and [6](#6-non-preemptive-attach-and-multi-frontend-sizing-policy).
+
+---
+
+## 5. Concurrency, Transport, Remote Routing, and Compatibility
+
+### 5.1 Single-Threaded Runtime and Lock Discipline
+
+`herdr-core` runs a single-threaded Tokio executor (`Builder::new_current_thread()` in `crates/herdr-core/src/server.rs:88`) with a global `Core::state` mutex. The PTY is read by the holder process (`holder.rs`); the core receives its bytes over the holder link and feeds the screen on that executor. History must not stall that path:
+
+- **Extraction runs inside the same lock hold as feeding the screen, with bounded work**: at most one slice of `S` bytes (section [3.1](storage.md#31-primary-vs-alternate-screen-and-mutable-viewport-semantics)) and the rows it scrolled off. It only appends encoded lines to the open batch in memory and, when a batch is sealed (section [3.3](storage.md#33-write-buffer-and-batched-writes)), hands it to the writer by a non-blocking channel send.
+- **Never perform disk I/O, reflow, metrics passes or search while holding `core.lock()` or on the executor thread.** Under the lock, only clone `Arc<SegmentHandle>` values, take a snapshot of the small active-screen tail and of the write buffer (a copy of the open batch plus `Arc` clones of the sealed ones), drop the lock, then dispatch with `tokio::task::spawn_blocking`.
+- **The writer is one dedicated thread per core.** It owns every write to the history files, batches them as described in section [3.3](storage.md#33-write-buffer-and-batched-writes), and follows the overflow policy of section [3.6](storage.md#36-limits-and-privacy). The core never waits for it, and readers see the write buffer through a shared handle.
+
+### 5.2 Streaming Transport and Cooperative Cancellation
+
+- **Dedicated credit-controlled channels**: channel 0 carries JSON-RPC request/response traffic only (`MAX_CONTROL = 64 MiB` disconnects overflowed clients, `wire.rs:32`).
+  - `terminal.history.search` opens a framed stream channel (like `events.subscribe`) delivering JSON lines with `CREDIT` flow control, or supports paged fetch by search id.
+  - Incremental scroll-metric updates travel through `events.subscribe` (coalesced per terminal per tick) or an attach-stream control frame, not channel 0.
+- **Cooperative cancellation reuses `Cancellation`** (`server.rs:20-35`, with its `watch` channel and `request_cancelled()`), not a second flag type. `Inflight::spawn` only knows two cases today: the `Pending::Abort` method allowlist (`machine.exec`, `terminal.put`, `terminal.wait`, ...) and `Cancellation::for_request` (`terminal.send`, `terminal.run --wait`). `AbortHandle::abort()` cannot interrupt a blocking disk loop, so `terminal.history.metrics`, `fetch` and `search` join the `Cooperative` case: `for_request` is generalized to them, and blocking workers poll the receiver at every chunk or block boundary.
+
+### 5.3 Remote Machines (SSH / P2P) and Backwards Compatibility
+
+- **Remote routing**: Add `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy`, `terminal.history.search`, and `terminal.claim_size` to `ON_A_TERMINAL` in `crates/herdr-core/src/remote/route.rs`.
+- **Remote cancellation forwarding**: Forward `$/cancelRequest` across `remote::Line` hops for tracked in-flight remote calls so typing in a remote terminal's Find panel cancels disk scans on the remote host immediately.
+- **Per-target capability negotiation**:
+  - Advertise new capabilities in `FEATURES` (`crates/herdr-core/src/api.rs`), e.g., `"paged_history"`, `"disk_search"`, `"explicit_size_claim"`.
+  - Keep `terminal.attach` 100% backwards-compatible by default for CLI `hc attach` and existing agents; enable non-preemptive / zero-scrollback attach behavior via opt-in `AttachParams` flags.
+  - For remote terminals (`box/t7`), negotiate capabilities against the **target machine's** `hello.features` (just as `remote/viewers.rs` negotiates `size_control`), falling back gracefully to legacy local scrollback when connected to vanilla `herdr-core`.
+
+---
+
+## 6. Non-Preemptive `attach` and Multi-Frontend Sizing Policy
+
+### 6.1 Hybrid Live Stream (`Follow`) and Unified History (`History`)
+
+- `dogr-backend`'s live VT and history writer run continuously regardless of attached viewers; slow, disconnected or reconnecting viewers never alter or truncate history.
+- **`Follow` mode (live bottom)**: `terminal.attach` keeps streaming raw PTY bytes so `dogr-term`'s local `libghostty-vt` preserves alternate screens, Kitty graphics, key/mouse encoders, IME cursor placement and `DEC 2026` synchronized output. When `paged_history` is negotiated, `dogr-desktop` attaches with `history: 0` and a minimal local scrollback.
+  - **The local VT in Follow mode always has the PTY grid size, on the primary screen as well as the alternate screen.** Raw bytes contain relative cursor motion that is only correct at that size, so a 60-column window cannot run a 60-column VT on a 140-column PTY.
+  - The controller shows the grid 1:1. A non-controller shows the controller's grid **scaled or horizontally panned, read-only for mouse coordinates**, with a one-click "Take control" that claims the size and snaps to 1:1.
+- **`History` mode (scrolled up by at least one row)**: the viewer locks onto a `(seq, sub_wrap)` anchor and renders only from `terminal.history.fetch`, which already includes the live screen tail, so there is no duplicate or missing row across the live/disk seam. Here every viewer uses **its own `cols`** and the backend reflows.
+- **The seam when `cols` differ.** Leaving Follow, the client takes the `(seq, sub_wrap)` of the top visible row and requests the same anchor at its own `cols`. The same logical line stays at the top even though the wrapping changes. Returning to the bottom resumes Follow.
+- Not in v1: a server-rendered live tail at the viewer's own `cols` for non-controllers (section [10](rollout.md#10-open-questions-and-non-goals)).
+
+### 6.2 Decoupled Focus vs. Explicit Controller Preemption (`terminal.claim_size`)
+
+1. **History viewing (zero preemption)**:
+   - Every frontend passes its own `(cols, rows)` to `terminal.history.metrics` and `terminal.history.fetch`. Wide panes (140 cols), narrow splits (60 cols), and mobile views (45 cols) browse history concurrently without disturbing each other. This independence is for `History` mode only; `Follow` mode always shows the PTY grid (section [6.1](#61-hybrid-live-stream-follow-and-unified-history-history)).
+2. **Decouple `wire::FOCUS` from size ownership**:
+   - Keep sending `wire::FOCUS` frames so programs with `DEC 1004` enabled still receive `\x1b[I` / `\x1b[O`.
+   - On the backend (`viewers.rs`), when a viewer attaches with explicit size control enabled, **neither `attach` (if a leader already exists), nor `viewer_focus`, nor non-leader `viewer_resize` steals leadership**.
+   - On the frontend (`attached_io.rs`, `view.rs`), stop claiming size in `on_focus(true, true)` (`OnFocus::Claim`) and stop calling `take_size()` on bare mouse clicks/selection drags.
+3. **Explicit preemption trigger (`terminal.claim_size`)**:
+   - A viewer preempts PTY ownership **only on deliberate interactive intent**: typing keyboard input (excluding copy/find/scroll shortcuts), clicking an explicit "Take Control" banner/button, or invoking a dedicated shortcut.
+   - Preempting updates the OS PTY `(cols, rows)` and binds `Display` facts (`fg`/`bg`/`cursor`/`cell`) and OSC 10/11/12 / mode 2031/2048 query ownership to the new controller. If the controller detaches, `Display` ownership reassigns cleanly without resizing the PTY until another viewer claims it.
+4. **Graceful non-controller full-screen adaptation**:
+   - While another viewer owns the PTY size, non-controlling viewers in `Follow` mode render the controller's grid (primary and alternate screen alike) using **proportional scaling or horizontal panning in read-only observation mode** (preventing distorted mouse-coordinate clicks) with a clear one-click action to claim control and snap to 1:1.
+   - **Pitfall to avoid**: Never set the OS PTY to an artificially huge width (e.g., 512 cols) hoping clients can rewrap live output—CLI tools (`cargo`, progress bars, `ls`, `readline`) depend on `TIOCSWINSZ` for cursor math and progress bar layout.

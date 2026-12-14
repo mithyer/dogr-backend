@@ -5,9 +5,12 @@
 //! buffer as one list, so a line is readable before it is on disk. The design is in `docs/dogr-backend/storage.md`.
 
 mod buffer;
+pub mod extract;
+pub mod line;
 pub(crate) mod store;
 
 pub use buffer::{History, Options};
+pub use extract::Extractor;
 pub use store::Store;
 
 /// Bits of [`Line::flags`] and [`Stored::flags`] (the `.idx` record flags).

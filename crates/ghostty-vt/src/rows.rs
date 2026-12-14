@@ -188,6 +188,16 @@ impl Terminal {
         unsafe { ghostty_tracked_grid_ref_set(tracked.raw, self.raw, point(screen_row)) == ffi::SUCCESS }
     }
 
+    /// Whether the row at `screen_row` soft-wraps into the next one, read without touching its cells (a cheap way
+    /// to find where logical lines end). `None` past the last row.
+    pub fn row_wraps(&self, screen_row: u32) -> Option<bool> {
+        let base = self.grid_ref(POINT_SCREEN, 0, screen_row)?;
+        let mut bits = 0u64;
+        let mut on = false;
+        let have_row = unsafe { ffi::ghostty_grid_ref_row(&base, &mut bits) } == ffi::SUCCESS;
+        Some(have_row && unsafe { ffi::ghostty_row_get(bits, ROW_WRAP, (&raw mut on).cast()) } == ffi::SUCCESS && on)
+    }
+
     /// Every cell of the row at `screen_row` of the active screen, or `None` past the last row.
     pub fn read_row(&self, screen_row: u32) -> Option<Row> {
         let base = self.grid_ref(POINT_SCREEN, 0, screen_row)?;

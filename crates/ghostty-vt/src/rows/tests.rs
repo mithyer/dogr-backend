@@ -87,6 +87,8 @@ fn rows_that_continue_into_the_next_are_marked_and_blank_background_cells_keep_t
     t.write(b"0123456789abcdefghij12\r\n\x1b[44m\x1b[2K\x1b[0m");
     let rows: Vec<_> = (0..4).map(|y| t.read_row(y).unwrap()).collect();
     assert_eq!((rows[0].wrap, rows[1].wrap, rows[2].wrap), (true, true, false));
+    let cheap: Vec<_> = (0..5).map(|y| t.row_wraps(y)).collect();
+    assert_eq!(cheap, [Some(true), Some(true), Some(false), Some(false), None], "the same flag without reading cells");
     assert_eq!((rows[0].wrap_continuation, rows[1].wrap_continuation, rows[2].wrap_continuation), (false, true, true));
     assert!(
         rows[3].cells.iter().all(|c| c.text.is_empty() && c.style.bg == Color::Palette(4)),

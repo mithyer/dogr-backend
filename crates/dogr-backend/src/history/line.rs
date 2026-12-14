@@ -55,16 +55,18 @@ impl Entry<'_> {
 // TEST: history/line/tests.rs[a_plain_line_trims_trailing_blanks_and_has_no_style_blob, colors_links_and_wide_cells_round_trip_through_the_style_blob, blanks_that_carry_a_background_stay_as_styled_spaces]
 pub fn encode(rows: &[Row]) -> Line {
     // A wide cell is one entry (its spacer cell is skipped), and the blank filler at a wrapped row's end is not text.
-    let mut entries: Vec<Entry> = rows
-        .iter()
-        .flat_map(|r| &r.cells)
-        .filter(|c| !matches!(c.wide, Wide::SpacerTail | Wide::SpacerHead))
-        .map(|c| Entry { text: &c.text, wide: c.wide == Wide::Wide, style: c.style, link: c.link.as_deref() })
-        .collect();
+    // Sized up front: a filtered iterator has no size hint, so collecting it would grow the vector again and again.
+    let mut entries: Vec<Entry> = Vec::with_capacity(rows.iter().map(|r| r.cells.len()).sum());
+    entries.extend(
+        rows.iter()
+            .flat_map(|r| &r.cells)
+            .filter(|c| !matches!(c.wide, Wide::SpacerTail | Wide::SpacerHead))
+            .map(|c| Entry { text: &c.text, wide: c.wide == Wide::Wide, style: c.style, link: c.link.as_deref() }),
+    );
     while entries.last().is_some_and(Entry::blank) {
         entries.pop();
     }
-    let mut text = Vec::new();
+    let mut text = Vec::with_capacity(entries.len());
     let mut display_cols = 0;
     let mut styles: Vec<Style> = Vec::new();
     let mut links: Vec<&str> = Vec::new();

@@ -77,7 +77,7 @@ fn rows_read_back_with_wide_styled_and_linked_cells() {
     let u = row.cells.iter().find(|c| c.text == "u").unwrap();
     assert_eq!(u.style.underline_color, Color::Palette(9));
     assert_eq!(u.style.flags & STYLE_UNDERLINE_MASK, 3 << 8, "curly underline");
-    assert_eq!(row.cells.len(), 40);
+    assert_eq!(row.cells.len(), 17, "up to the last written cell, not all 40 columns");
     assert!(!row.wrap);
 }
 
@@ -99,6 +99,22 @@ fn rows_that_continue_into_the_next_are_marked_and_blank_background_cells_keep_t
     t.write(b"\x1b[48;2;9;8;7m\x1b[K");
     assert_eq!(t.read_row(0).unwrap().cells[9].style.bg, Color::Rgb(9, 8, 7));
     assert!(t.read_row(1).unwrap().cells.iter().all(|c| c.style == Style::default()));
+}
+
+// A row that ends its line stops at its last written cell: reading 80 blank cells of a short line is most of what
+// the history costs. Cells that were never written inside the line, and every cell of a row that wraps, stay.
+#[test]
+fn a_row_ends_at_its_last_written_cell_unless_the_line_goes_on() {
+    let mut t = Terminal::new(10, 5, 1 << 20);
+    t.write(b"ab\r\n\x1b[3Cc\x1b[K\r\n \r\n0123456789abc");
+    let width = |y| t.read_row(y).unwrap().cells.len();
+    assert_eq!(width(0), 2, "short line");
+    assert_eq!(width(1), 4, "the gap before `c` was never written but lies inside the line");
+    assert_eq!(width(2), 1, "a space the program wrote is a written cell");
+    assert_eq!((width(3), t.read_row(3).unwrap().wrap), (10, true), "a wrapped row keeps every cell");
+    assert_eq!(width(4), 3);
+    assert_eq!(text(&t.read_row(1).unwrap()), "   c");
+    assert_eq!(t.read_row(5).map(|r| r.cells.len()), None, "past the last row");
 }
 
 #[test]

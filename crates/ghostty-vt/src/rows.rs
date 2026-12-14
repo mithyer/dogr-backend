@@ -1,7 +1,7 @@
 //! Reading rows back out of a terminal, and keeping a place in them.
 //!
 //! A [`TrackedRef`] marks one row of the primary screen and follows it as the terminal scrolls, prunes and reflows.
-//! [`Terminal::read_row`] reads every cell of a row once: text, width, style and hyperlink.
+//! [`Terminal::read_row`] reads the cells of a row once: text, width, style and hyperlink.
 //! Rows are counted in screen coordinates: row 0 is the oldest row still held, and the active screen starts at
 //! [`Terminal::scrollback_rows`].
 
@@ -221,7 +221,12 @@ impl Terminal {
         String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN, Some(&selection), false)).into_owned()
     }
 
-    /// Every cell of the row at `screen_row` of the active screen, or `None` past the last row.
+    /// The cells of the row at `screen_row` of the active screen, or `None` past the last row.
+    ///
+    /// A row that ends its line (no soft wrap) stops at its last cell that was ever written: the blank rest is what
+    /// a short line leaves behind, and reading it is most of the cost of reading a row. A row that wraps keeps all
+    /// its cells, because the line goes on in the next row and a never-written cell in between is still a column.
+    // TEST: rows/tests.rs[a_row_ends_at_its_last_written_cell_unless_the_line_goes_on]
     pub fn read_row(&self, screen_row: u32) -> Option<Row> {
         let base = self.grid_ref(POINT_SCREEN, 0, screen_row)?;
         let mut bits = 0u64;
@@ -233,14 +238,28 @@ impl Terminal {
         let (wrap, wrap_continuation) = (flag(ROW_WRAP), flag(ROW_WRAP_CONTINUATION));
         let cols = self.size().0;
         // A page is as wide as the terminal, so a cell of this row is the same reference with another `x`.
-        let cells = (0..cols).map(|x| read_cell(ffi::GridRef { x, ..base })).collect();
+        let at = |x| ffi::GridRef { x, ..base };
+        // Looked for from the right: a short line finds its end after the blank rest, a full one at once.
+        let end = if wrap { cols } else { (0..cols).rev().find(|&x| raw_cell(&at(x)) != 0).map_or(0, |x| x + 1) };
+        let cells = (0..end).map(|x| read_cell(at(x))).collect();
         Some(Row { wrap, wrap_continuation, cells })
     }
 }
 
-fn read_cell(grid: ffi::GridRef) -> Cell {
+/// The cell's own 64 bits: text kind, character, style number, width and flags. 0 for a cell that was never written
+/// (Ghostty's `Cell` is all zero by default) and for one that cannot be read.
+fn raw_cell(grid: &ffi::GridRef) -> u64 {
     let mut cell = 0u64;
-    if unsafe { ghostty_grid_ref_cell(&grid, &mut cell) } != ffi::SUCCESS {
+    if unsafe { ghostty_grid_ref_cell(grid, &mut cell) } != ffi::SUCCESS {
+        return 0;
+    }
+    cell
+}
+
+fn read_cell(grid: ffi::GridRef) -> Cell {
+    let cell = raw_cell(&grid);
+    // Never written: no text, narrow, default style, no link. Saves the six calls below for most cells of a row.
+    if cell == 0 {
         return Cell { text: String::new(), wide: Wide::Narrow, style: Style::default(), link: None };
     }
     let get = |data: i32, out: *mut c_void| unsafe { ghostty_cell_get(cell, data, out) } == ffi::SUCCESS;

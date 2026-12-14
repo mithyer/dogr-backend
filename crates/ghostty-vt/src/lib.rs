@@ -3,6 +3,8 @@
 use std::ffi::c_void;
 use std::ptr;
 
+mod checkpoint;
+pub use checkpoint::snapshots_taken;
 mod rows;
 pub use rows::{
     Cell, Color, Row, STYLE_BLINK, STYLE_BOLD, STYLE_FAINT, STYLE_INVERSE, STYLE_INVISIBLE, STYLE_ITALIC,
@@ -836,6 +838,7 @@ impl Terminal {
 
     /// Complete binary snapshot, including any half-received escape sequence.
     pub fn snapshot(&self) -> Option<Vec<u8>> {
+        checkpoint::count_snapshot();
         alloc_call(|out, len| unsafe { ffi::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), out, len) })
     }
 

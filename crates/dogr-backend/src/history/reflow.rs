@@ -69,6 +69,36 @@ pub fn reflow(lines: &[Stored], cols: u16) -> Vec<VisualRow> {
     out
 }
 
+/// The row of a line that a byte of its text lands in, at a width.
+///
+/// The rows come from [`reflow`], and the text is walked along with their cells: a cell holds one character or a
+/// joined group of them, a wide character's spacer holds none, and a control character was painted as one space, so
+/// the characters of the cells are those of the text one for one.
+///
+/// * `line` - the line.
+/// * `cols` - the width in columns (at least 1).
+/// * `byte` - a byte of `line.text`, at the start of a character.
+///
+/// Returns the row, counted from 0 as `VisualRow::sub_wrap` is, or `None` when the byte is past the text or the cells
+/// do not hold exactly the text's characters (a character the terminal did not put in a cell): then the row cannot
+/// be told, and saying nothing is better than a wrong row.
+// TEST: history/reflow/tests.rs[a_byte_is_in_the_row_that_holds_its_character]
+pub fn sub_wrap_of(line: &Stored, cols: u16, byte: usize) -> Option<u32> {
+    let (mut at, mut seen, mut found) = (0, 0, None);
+    for row in reflow(std::slice::from_ref(line), cols) {
+        for cell in &row.cells {
+            let n = cell.text.chars().count();
+            // The bytes these characters take in the text, which may differ from the cell's own text.
+            let len: usize = line.text[at..].chars().take(n).map(char::len_utf8).sum();
+            if found.is_none() && byte < at + len {
+                found = Some(row.sub_wrap);
+            }
+            (at, seen) = (at + len, seen + n);
+        }
+    }
+    (seen == line.text.chars().count()).then_some(found).flatten()
+}
+
 /// Write the escape sequences that paint one stored line, without its newline.
 ///
 /// * `out` - where they go.

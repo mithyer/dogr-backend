@@ -70,3 +70,32 @@ fn a_corrupt_style_blob_still_shows_the_text_and_a_control_character_never_acts(
     let line = Stored { seq: 0, flags: 0, display_cols: 5, text: "ab\x1b[2Jcd".into(), style: b"\xff\xff".to_vec() };
     assert_eq!(texts(&reflow(&[line], 20)), ["ab [2Jcd"]);
 }
+
+#[test]
+fn a_byte_is_in_the_row_that_holds_its_character() {
+    // Plain text: four to a row.
+    let line = stored(1, 40, "abcdefghij\r\n");
+    let rows: Vec<_> = (0..10).map(|b| sub_wrap_of(&line, 4, b)).collect();
+    assert_eq!(rows, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2].map(Some));
+    assert_eq!(sub_wrap_of(&line, 4, 10), None, "past the text");
+    // A wide character that does not fit moves to the next row, and its bytes are three, not one.
+    let line = stored(2, 40, "ab\u{4f60}\u{597d}cd\r\n");
+    let at = |byte| sub_wrap_of(&line, 3, byte);
+    assert_eq!([at(0), at(1), at(2), at(5), at(8), at(9)], [0, 0, 1, 2, 2, 3].map(Some));
+    // A control character is painted as one space, whatever its bytes: the text after it is still found.
+    let mut line = stored(3, 40, "a b\r\n");
+    line.text = "a\u{85}b".into();
+    assert_eq!([sub_wrap_of(&line, 2, 1), sub_wrap_of(&line, 2, 3)], [Some(0), Some(1)]);
+    // A joined group takes one cell.
+    let line = stored(4, 40, "ae\u{301}b\r\n");
+    assert_eq!([sub_wrap_of(&line, 2, 0), sub_wrap_of(&line, 2, 4)], [Some(0), Some(1)]);
+    // Characters the terminal puts in no cell (a lone combining mark, a zero-width space) leave the rows without
+    // them: the walk would drift, so no row is told.
+    for text in ["\u{301}a", "a\u{200b}b"] {
+        let mut line = stored(5, 40, "x\r\n");
+        line.text = text.into();
+        for byte in [0, text.len() - 1] {
+            assert_eq!(sub_wrap_of(&line, 5, byte), None, "{text:?} byte {byte}");
+        }
+    }
+}

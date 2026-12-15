@@ -7,6 +7,7 @@
 
 use super::Stored;
 use super::pager::{Bounds, Lines};
+use super::reflow::sub_wrap_of;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -36,6 +37,15 @@ pub struct Hit {
     pub preview_start: u32,
     /// Where the match ends in `preview`, in bytes.
     pub preview_end: u32,
+    /// The wrapped row of the line the match starts in, counted from 0 at the width the call asked about: the
+    /// `sub_wrap` of the match's anchor. Only with a width, and left out when the terminal did not put every
+    /// character of the line in a cell (the row could not be told).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_wrap: Option<u32>,
+    /// The match's row in the numbering of the scrollbar at that width. Filled in by the caller, which knows the
+    /// counts; the search leaves it empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual_row: Option<u64>,
 }
 
 /// What to look for and how far.
@@ -44,6 +54,8 @@ pub struct Request<'a> {
     pub needle: &'a str,
     /// The most matches to return; 0 counts instead.
     pub limit: usize,
+    /// The width to tell wrapped rows at (at least 1); `None` leaves `Hit::sub_wrap` out.
+    pub cols: Option<u16>,
     /// Only matches before this place; `None` starts at the newest line.
     pub before: Option<Cursor>,
     /// The most lines the cursor may move; `None` is only the budget.
@@ -105,7 +117,8 @@ fn occurrences(text: &str, needle: &[u8]) -> Vec<(usize, usize)> {
 ///
 /// * `line` - the line.
 /// * `start`, `end` - where the match is in it.
-fn hit(line: &Stored, start: usize, end: usize) -> Hit {
+/// * `cols` - the width to tell its wrapped row at, if any.
+fn hit(line: &Stored, start: usize, end: usize, cols: Option<u16>) -> Hit {
     let text = &line.text;
     // Back and forward by characters, so a character is never cut.
     let from = text[..start].char_indices().rev().nth(PREVIEW_BEFORE - 1).map_or(0, |(i, _)| i);
@@ -120,6 +133,8 @@ fn hit(line: &Stored, start: usize, end: usize) -> Hit {
         preview: format!("{head}{}{tail}", &text[from..to]),
         preview_start: preview_start as u32,
         preview_end: (preview_start + (end - start)) as u32,
+        sub_wrap: cols.and_then(|cols| sub_wrap_of(line, cols, start)),
+        visual_row: None,
     }
 }
 
@@ -163,7 +178,7 @@ pub fn search(lines: &dyn Lines, bounds: Bounds, req: &Request, cancelled: &dyn 
             out.found += spots.len() as u64;
             if req.limit > 0 {
                 for &(start, end) in spots.iter().rev() {
-                    out.hits.push(hit(line, start, end));
+                    out.hits.push(hit(line, start, end, req.cols));
                     if out.hits.len() > req.limit {
                         // One more than a page: the page is full and there is more, and its oldest match is where
                         // the next page starts.

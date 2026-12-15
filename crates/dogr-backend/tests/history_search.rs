@@ -192,3 +192,72 @@ fn a_cancelled_search_stops_between_two_reads_and_leaves_the_core_free() {
     let again = search(&mut c, &t, json!({"query": "zzzz", "limit": 1, "scan_lines": 10}));
     assert_eq!(again["scanned_lines"], 10);
 }
+
+/// A terminal whose 600 lines wrap at any width: `n<i>`, `i % 90` x's, a marker, two wide characters, the marker
+/// again.
+fn wrapping(s: &Session) -> String {
+    let awk = r#"awk 'BEGIN { for (i = 1; i <= 600; i++) { x = ""; for (j = 0; j < i % 90; j++) x = x "x"; print "n" i " " x " NEEDLE 你好 needle" } }'"#;
+    let t = run(s, &["sh", "-c", &script(s, &format!("{awk}; w go"))]);
+    wait_until("the last line", || text(s, &t).contains("n600 "));
+    t
+}
+
+/// The wrapped row of `seq` that holds its byte `at`, found in the rows the viewer is shown.
+fn row_holding(rows: &[(Value, String)], seq: u64, at: u64) -> Value {
+    let mut upto = 0;
+    for (anchor, text) in rows.iter().filter(|(a, _)| a["seq"] == seq) {
+        upto += text.len() as u64;
+        if at < upto {
+            return anchor["sub_wrap"].clone();
+        }
+    }
+    panic!("byte {at} of line {seq} is in no row");
+}
+
+#[test]
+fn matches_say_their_row_in_the_scrollbar_and_the_wrapped_row_they_start_in() {
+    let s = small_memory();
+    let t = wrapping(&s);
+    let mut c = s.connect();
+    let plain = search(&mut c, &t, json!({"query": "needle", "limit": 3}));
+    assert!(plain["items"][0].get("sub_wrap").is_none() && plain["items"][0].get("visual_row").is_none(), "{plain}");
+    for cols in [12u16, 80] {
+        let rows = all_rows(&mut c, &t, cols);
+        // The width is not counted: the wrapped row is told, the scrollbar row is not, and the search does not start
+        // the count (a while later it is still not there).
+        let cold = search(&mut c, &t, json!({"query": "needle", "cols": cols, "limit": 1000}));
+        for item in cold["items"].as_array().unwrap() {
+            let (seq, at) = (item["seq"].as_u64().unwrap(), item["byte_start"].as_u64().unwrap());
+            assert_eq!(item["sub_wrap"], row_holding(&rows, seq, at), "{cols} columns: {item}");
+            assert!(item.get("visual_row").is_none(), "{cols} columns: {item}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let later = search(&mut c, &t, json!({"query": "needle", "cols": cols, "limit": 1}));
+        assert!(later["items"][0].get("visual_row").is_none(), "{cols} columns: {later}");
+        // Counted: every match also has its row in the scrollbar's numbering, over the disk and the live screen.
+        counted(&mut c, &t, cols);
+        let (mut seen, mut before) = (0, Value::Null);
+        loop {
+            let mut p = json!({"query": "needle", "cols": cols, "limit": 1000});
+            if !before.is_null() {
+                p["before"] = before.clone();
+            }
+            let page = search(&mut c, &t, p);
+            for item in page["items"].as_array().unwrap() {
+                let (seq, at) = (item["seq"].as_u64().unwrap(), item["byte_start"].as_u64().unwrap());
+                let sub_wrap = row_holding(&rows, seq, at);
+                assert_eq!(item["sub_wrap"], sub_wrap, "{cols} columns: {item}");
+                let anchor = json!({"seq": seq, "sub_wrap": sub_wrap});
+                let row = rows.iter().position(|(a, _)| *a == anchor).unwrap();
+                assert_eq!(item["visual_row"], row, "{cols} columns: {item}");
+                seen += 1;
+            }
+            if page["done"] == true {
+                break;
+            }
+            before = page["next_before"].clone();
+        }
+        assert_eq!(seen, 1200, "two a line, at {cols} columns");
+    }
+    assert_eq!(refused(&mut c, &t, json!({"query": "needle", "cols": 1})), "invalid_params");
+}

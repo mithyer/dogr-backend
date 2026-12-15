@@ -932,6 +932,24 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "sub_wrap": {
+            "description": "The wrapped row of the line the match starts in, counted from 0 at the width the call asked about: the\n`sub_wrap` of the match's anchor. Only with a width, and left out when the terminal did not put every\ncharacter of the line in a cell (the row could not be told).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "visual_row": {
+            "description": "The match's row in the numbering of the scrollbar at that width. Filled in by the caller, which knows the\ncounts; the search leaves it empty.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4445,6 +4463,21 @@
               }
             ],
             "description": "Only matches before this place, which is the `next_before` of the call before. Default: from the newest line."
+          }
+        },
+        {
+          "description": "The width the viewer shows the terminal at, at least 2. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
+          "name": "cols",
+          "required": false,
+          "schema": {
+            "description": "The width the viewer shows the terminal at, at least 2. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         {

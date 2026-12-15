@@ -64,7 +64,7 @@ impl Lines for Corpus {
 }
 
 fn ask(needle: &str) -> Request<'_> {
-    Request { needle, limit: 200, before: None, scan_lines: None, budget: SCAN_BUDGET }
+    Request { needle, limit: 200, cols: None, before: None, scan_lines: None, budget: SCAN_BUDGET }
 }
 
 fn run(c: &Corpus, req: &Request) -> Outcome {
@@ -115,6 +115,22 @@ fn the_preview_is_the_text_around_the_match_with_the_match_marked() {
     // Characters are never cut in half: 40 of them before the match, whatever their size.
     let h = by_seq(2);
     assert_eq!(h.preview, format!("\u{2026}{}needle", "\u{4e2d}".repeat(40)));
+}
+
+#[test]
+fn with_a_width_each_match_says_which_wrapped_row_it_starts_in() {
+    let c = Corpus::of(&["abcd needle", "x", "needle abcdefgh needle"]);
+    let rows = |cols| {
+        let out = run(&c, &Request { cols, ..ask("needle") });
+        out.hits.iter().map(|h| (h.seq, h.byte_start, h.sub_wrap)).collect::<Vec<_>>()
+    };
+    // Eight to a row, line 2 is `needle a`, `bcdefgh ` and `needle`: its second match (byte 16) starts the third row.
+    assert_eq!(rows(Some(8)), [(2, 16, Some(2)), (2, 0, Some(0)), (0, 5, Some(0))]);
+    // Four to a row, byte 16 starts the fifth row and byte 5 of line 0 (`abcd`, ` nee`, `dle`) the second.
+    assert_eq!(rows(Some(4)), [(2, 16, Some(4)), (2, 0, Some(0)), (0, 5, Some(1))]);
+    // Without a width, no row is told, and the search never fills in the scrollbar row itself.
+    let out = run(&c, &ask("needle"));
+    assert!(out.hits.iter().all(|h| h.sub_wrap.is_none() && h.visual_row.is_none()));
 }
 
 #[test]

@@ -213,6 +213,10 @@ pub struct HistorySearchParams {
     pub query: String,
     /// Only matches before this place, which is the `next_before` of the call before. Default: from the newest line.
     pub before: Option<Cursor>,
+    /// The width the viewer shows the terminal at, at least 2. With it each match says which wrapped row of its line
+    /// it starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's
+    /// numbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.
+    pub cols: Option<u16>,
     /// The most matches to return, at most 1,000. Default 200. `0` returns none and only counts (`found`).
     pub limit: Option<u32>,
     /// The most lines the call may move through, at least 1: the size of a window of the search. The search of a

@@ -159,7 +159,11 @@ struct Lru {
 }
 
 impl IndexCache {
-    /// * `budget` - the bytes the indexes may take together; an index in use may go over it for a moment.
+    /// * `budget` - the bytes the indexes may take together. Only a lookup trims to it: indexes that grew since the
+    ///   last one may go over until the next, by the one or two that were built. A build does not trim as it grows
+    ///   (it would evict the index a pass of another width is about to read), so a cache nobody looks up again keeps
+    ///   that surplus until its history closes.
+    // TEST: history/metrics/index/tests.rs[the_cache_keeps_to_its_budget_and_drops_the_least_recently_used]
     pub fn new(budget: usize) -> Arc<IndexCache> {
         Arc::new(IndexCache { budget, inner: Mutex::new(Lru::default()) })
     }

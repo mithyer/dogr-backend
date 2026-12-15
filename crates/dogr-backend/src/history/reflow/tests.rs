@@ -50,6 +50,20 @@ fn a_wide_character_that_does_not_fit_moves_to_the_next_row() {
 }
 
 #[test]
+fn at_one_column_every_character_has_a_row_of_its_own() {
+    // A one-column terminal drops a wide character and cuts a joined one apart; the rows at 1 keep them whole instead,
+    // a wide one with its spacer, so nothing of the text is lost (Audit #14).
+    let line = stored(3, 40, "a你🇯🇵b\r\n");
+    let rows = reflow(&[line, stored(4, 40, "\r\n")], 1);
+    assert_eq!(texts(&rows), ["a", "你", "🇯🇵", "b", ""]);
+    assert_eq!(rows[1].cells.len(), 2, "a wide character keeps its spacer");
+    let at: Vec<_> = rows.iter().map(|r| (r.seq, r.sub_wrap, r.wrapped_next)).collect();
+    assert_eq!(at, [(3, 0, true), (3, 1, true), (3, 2, true), (3, 3, false), (4, 0, false)]);
+    // A wide character that did not fit at 2 columns left a filler behind: it is no row of its own.
+    assert_eq!(texts(&reflow(&[stored(0, 40, "a你\r\n")], 1)), ["a", "你"]);
+}
+
+#[test]
 fn colors_underline_colors_and_links_survive_a_reflow_at_another_width() {
     let paint =
         "\x1b[1;4:3;58;2;9;8;7;38;5;2;48;2;1;2;3mhello\x1b[0m \x1b]8;;http://x.test/a\x07link\x1b]8;;\x07 end\r\n";
@@ -117,6 +131,8 @@ fn reflow_and_stored_height_agree_when_source_disabled_mode_2027() {
     let mut mismatches = Vec::new();
     for (name, sample) in samples {
         let mut screen = Terminal::new(80, 10, 64 * 1024);
+        // The line is read the way the core reads it, so it carries what the extractor says of the mode.
+        let mut extractor = crate::history::Extractor::new(&mut screen).unwrap();
         screen.write(b"\x1b[?2027l");
         screen.write(sample.as_bytes());
         screen.write(b"\r\n");

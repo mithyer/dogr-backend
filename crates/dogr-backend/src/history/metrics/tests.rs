@@ -43,7 +43,7 @@ const JOINED: &[&str] = &["👨‍👩‍👧‍👦 family 👨‍👩‍👧�
 
 /// The widths the count is checked at: every one up to a wide window, and two common terminal widths.
 fn widths() -> impl Iterator<Item = u16> {
-    (2..=45).chain([80, 120])
+    (1..=45).chain([80, 120])
 }
 
 #[test]
@@ -65,13 +65,13 @@ fn at_one_column_every_entry_is_a_row_of_its_own() {
 }
 
 #[test]
-fn at_one_column_a_terminal_splits_joined_characters_which_the_count_cannot_see() {
-    // A joined character needs two columns, so a one-column terminal keeps its code points in cells of their own. The
-    // index has one entry for it and no text, so `terminal.history.metrics` does not offer width 1. If this fails,
-    // libghostty no longer splits them and the limit can go.
+fn at_one_column_a_joined_character_is_one_row_as_the_count_says() {
+    // A one-column terminal would cut a joined character into cells of its own; the rows at 1 are cut from a layout at
+    // 2 (history/reflow.rs `one_column`), so the character stays whole and the count, which has one entry for it,
+    // holds at width 1 too.
     for (n, text) in JOINED.iter().enumerate() {
         let line = stored(n as u64, text);
-        assert!(laid_out(&line, 1) > rows_of(&line, 1), "{text:?}");
+        assert_eq!(rows_of(&line, 1), laid_out(&line, 1), "{text:?} at 1 column");
     }
 }
 

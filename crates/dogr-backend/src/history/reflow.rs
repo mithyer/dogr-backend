@@ -9,12 +9,12 @@
 use super::{Stored, flags, line};
 use ghostty_vt::{
     Cell, Color, STYLE_BLINK, STYLE_BOLD, STYLE_FAINT, STYLE_INVERSE, STYLE_INVISIBLE, STYLE_ITALIC, STYLE_OVERLINE,
-    STYLE_STRIKETHROUGH, STYLE_UNDERLINE_MASK, Style, Terminal,
+    STYLE_STRIKETHROUGH, STYLE_UNDERLINE_MASK, Style, Terminal, Wide,
 };
 
 /// The most memory the scratch terminal may use for rows that scrolled out of its screen: enough for a page of
 /// the longest lines, and nothing is allocated until rows exist.
-const SCRATCH_BYTES: usize = 1 << 30;
+pub(super) const SCRATCH_BYTES: usize = 1 << 30;
 
 /// One row of a stored line, as it looks at the width it was laid out for.
 #[derive(Clone, Debug)]
@@ -36,26 +36,29 @@ pub struct VisualRow {
 /// * `cols` - the width in columns (at least 1).
 ///
 /// Returns the rows of all the lines, in order: a line with no text is one empty row.
-// TEST: history/reflow/tests.rs
+// TEST: history/reflow/tests.rs[at_one_column_every_character_has_a_row_of_its_own]
 pub fn reflow(lines: &[Stored], cols: u16) -> Vec<VisualRow> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let mut screen = Terminal::new(cols, 24, SCRATCH_BYTES);
+    // A one-column terminal cannot hold a wide character (it paints a space for it) and cuts a joined one apart, so at
+    // 1 the lines are laid out at 2, where each character is one cell, and every row is then cut into one row per
+    // character (see `one_column`).
+    let mut screen = Terminal::new(cols.max(2), 24, SCRATCH_BYTES);
     let mut bytes = Vec::new();
-    for l in lines {
-        paint(&mut bytes, l);
-        // A line ends with a hard newline, so the next one starts a row of its own (a line that fills the last
     // The scratch terminal clusters graphemes (mode 2027 on). A line read from a screen that did not has its cells
     // split differently, and its width bitmap and `stored_height` follow them, so the mode is switched to match the
     // line before it is painted.
     let mut clustering = true;
-        // column wraps only when more text follows it).
+    for l in lines {
         let wants = l.flags & flags::NO_CLUSTER == 0;
         if wants != clustering {
             bytes.extend_from_slice(if wants { b"\x1b[?2027h" } else { b"\x1b[?2027l" });
             clustering = wants;
         }
+        paint(&mut bytes, l);
+        // A line ends with a hard newline, so the next one starts a row of its own (a line that fills the last
+        // column wraps only when more text follows it).
         bytes.extend_from_slice(b"\r\n");
     }
     screen.write(&bytes);
@@ -68,14 +71,42 @@ pub fn reflow(lines: &[Stored], cols: u16) -> Vec<VisualRow> {
             let Some(row) = screen.read_row(y) else { return out };
             y += 1;
             let more = row.wrap;
-            out.push(VisualRow { seq: l.seq, sub_wrap, wrapped_next: more, cells: row.cells });
-            sub_wrap += 1;
+            let pieces = if cols == 1 { one_column(row.cells, more) } else { vec![(more, row.cells)] };
+            for (wraps, cells) in pieces {
+                out.push(VisualRow { seq: l.seq, sub_wrap, wrapped_next: wraps, cells });
+                sub_wrap += 1;
+            }
             if !more {
                 break;
             }
         }
     }
     out
+}
+
+/// A row laid out at 2 columns, cut into the rows of a one-column terminal: one per character, a wide one with its
+/// spacer (it is wider than the row, which is all a one-column terminal could do with it).
+///
+/// * `cells` - the row's cells.
+/// * `wraps` - the row's line goes on in the next row.
+///
+/// Returns the pieces in order, each with whether its line goes on in the next row. An empty row is one empty piece.
+// TEST: history/reflow/tests.rs[at_one_column_every_character_has_a_row_of_its_own]
+fn one_column(cells: Vec<Cell>, wraps: bool) -> Vec<(bool, Vec<Cell>)> {
+    let mut pieces: Vec<Vec<Cell>> = Vec::new();
+    for cell in cells {
+        match (cell.wide, pieces.last_mut()) {
+            // The filler a wide character that did not fit left behind: it holds no text.
+            (Wide::SpacerHead, _) => {}
+            (Wide::SpacerTail, Some(piece)) => piece.push(cell),
+            _ => pieces.push(vec![cell]),
+        }
+    }
+    if pieces.is_empty() {
+        pieces.push(Vec::new());
+    }
+    let last = pieces.len() - 1;
+    pieces.into_iter().enumerate().map(|(n, piece)| (n < last || wraps, piece)).collect()
 }
 
 /// The row of a line that a byte of its text lands in, at a width.

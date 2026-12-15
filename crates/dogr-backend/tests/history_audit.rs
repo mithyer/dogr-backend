@@ -120,8 +120,10 @@ fn fetch_and_copy_at_cols_1_preserve_wide_characters() {
         json!({
             "terminal": t,
             "cols": 1,
-            "start": {"seq": 0, "sub_wrap": 0, "col": 0},
-            "end": {"seq": 0, "sub_wrap": 20, "col": 0}
+            "start_anchor": {"seq": 0, "sub_wrap": 0},
+            "start_col": 0,
+            "end_anchor": {"seq": 0, "sub_wrap": 20},
+            "end_col": 0
         }),
     );
     assert!(copied["text"].as_str().unwrap().contains('中'), "copy at cols=1 dropped '中': {copied}");

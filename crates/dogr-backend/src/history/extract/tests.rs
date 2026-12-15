@@ -393,6 +393,7 @@ fn csi_3j_split_across_three_chunks_triggers_cut_and_clear_boundary() {
     assert_eq!(screen.scrollback_rows(), 0, "terminal cleared its scrollback");
     assert!(ex.take_cut(), "CSI 3J split across 3 chunks must trigger take_cut()");
 
+    let stored = out.len();
     let after = b"\r\na1\r\na2\r\na3\r\na4\r\na5\r\n";
     screen.write(after);
     ex.run(&mut screen, after, &mut |l| out.push(l));
@@ -426,4 +427,3 @@ fn csi_3j_with_mark_on_active_screen_sets_clear_boundary_on_next_line() {
     let c1 = out.iter().find(|l| l.text == b"c1").unwrap();
     assert_ne!(c1.flags & flags::CLEAR_BOUNDARY, 0, "expected CLEAR_BOUNDARY after clear, got {:#x}", c1.flags);
 }
-    let stored = out.len();

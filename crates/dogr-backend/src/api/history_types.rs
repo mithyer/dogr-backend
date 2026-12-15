@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub struct HistoryAround {
     /// The row to center on, by its place in a line.
     pub anchor: Option<Anchor>,
-    /// The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` at least 2). The
+    /// The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` is the width the rows are counted at). The
     /// width must be counted already: while `metrics` still says `building` this is `unavailable`. A number past the
     /// last row centers on the newest row.
     pub visual_row: Option<u64>,
@@ -39,8 +39,7 @@ pub struct HistoryTarget {
 pub struct HistoryMetricsParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     pub terminal: String,
-    /// The viewer's width in columns, at least 2: at one column libghostty cuts a character made of several code
-    /// points (a flag, a family) apart, which a count cannot see.
+    /// The viewer's width in columns, at least 1.
     pub cols: u16,
     /// The viewer's height. The count does not depend on it; a viewer sends the same two numbers it sends `fetch`.
     pub rows: u16,
@@ -172,7 +171,7 @@ pub struct HistoryFetchResult {
     /// The anchor asked for was older than what is kept: the page is what is left, from the oldest row.
     pub clamped: bool,
     /// The number of the page's first row, from 0 at the oldest row (the scrollbar's coordinate; `metrics` counts the
-    /// same rows). Left out when the width is not counted yet, at 1 column and for an empty page: the counts are
+    /// same rows). Left out when the width is not counted yet and for an empty page: the counts are
     /// never started for it, ask `metrics`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_visual_row: Option<u64>,
@@ -213,7 +212,7 @@ pub struct HistorySearchParams {
     pub query: String,
     /// Only matches before this place, which is the `next_before` of the call before. Default: from the newest line.
     pub before: Option<Cursor>,
-    /// The width the viewer shows the terminal at, at least 2. With it each match says which wrapped row of its line
+    /// The width the viewer shows the terminal at, at least 1. With it each match says which wrapped row of its line
     /// it starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's
     /// numbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.
     pub cols: Option<u16>,

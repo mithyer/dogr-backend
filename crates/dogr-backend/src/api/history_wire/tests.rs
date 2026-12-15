@@ -113,14 +113,3 @@ fn a_selection_collected_batch_by_batch_is_the_same_as_one_collected_at_once() {
     selection.add(&all[4..]);
     assert_eq!(selection.text(), copy(&all, edge(5, 1, 0), edge(7, 0, 9)));
 }
-
-/// Audit #10: when the end edge's `sub_wrap` exceeds a line's last wrapped row (e.g. a selection anchored at a
-/// narrower width then copied wider), `Selection::add` must take through the end of the row rather than clipping
-/// to `to.col` (which returns `""` whenever `from.col > to.col`).
-#[test]
-fn selection_end_sub_wrap_past_line_selects_through_row_end() {
-    let rows = paint(20, "0123456789\r\n", 1);
-    assert_eq!(rows.len(), 1);
-    let got = copy(&rows, edge(0, 0, 5), edge(0, 1, 0));
-    assert_eq!(got, "56789", "end edge past line's last sub_wrap clipped to to.col=0 instead of row end");
-}

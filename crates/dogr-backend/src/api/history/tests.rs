@@ -3,6 +3,7 @@
 use super::*;
 use crate::history::Options;
 use crate::history::metrics::{Config, INDEX_BYTES, IndexCache, fixture};
+use crate::history::search::Hit;
 use crate::paths::Paths;
 use crate::runtime::now_ms;
 use std::time::Duration;
@@ -146,9 +147,9 @@ fn fetch_page_after_concurrent_cut_keeps_consistent_visual_rows() {
     }
 }
 
-/// Audit #13: if the oldest segment is evicted right after `metrics.peek()`, computing optional `visual_row`
-/// (`rows_before_each` via `number_rows`) returns `NotFound` and fails the entire `terminal.history.search` RPC
-/// even when the only hit is on the live screen.
+/// Audit #13: if the oldest segment is evicted right after `metrics.peek()`, computing the optional `visual_row`
+/// (`rows_before_each`) returns `NotFound`. `number_rows` must then leave the row out instead of failing the whole
+/// `terminal.history.search` call, even when the only hit is on the live screen.
 #[test]
 fn evicted_old_segment_does_not_fail_visual_row_for_live_search_hit() {
     let scratch = fixture::Scratch::new();
@@ -165,6 +166,22 @@ fn evicted_old_segment_does_not_fail_visual_row_for_live_search_hit() {
     let layout = history.metrics().peek(&history, 80).unwrap();
     crate::history::store::evict_dir_before(&view.dir, view.starts[1]).unwrap();
 
-    let res = source.rows_before_each(&layout, 80, &[source.live_start]);
-    assert!(res.is_ok(), "evicting seg_0 failed rows_before_each for a live hit: {:?}", res.err());
+    // The layout is still the one the search snapshot saw (`base` 0), but the lines under it are gone.
+    assert_eq!(layout.base(), 0);
+    let mut hits = vec![Hit {
+        seq: source.live_start,
+        byte_start: 0,
+        byte_end: 6,
+        preview: "needle".into(),
+        preview_start: 0,
+        preview_end: 6,
+        sub_wrap: Some(0),
+        visual_row: None,
+    }];
+    search::number_rows(&source, 0, 80, &mut hits);
+    assert_eq!(hits[0].visual_row, None, "a count that cannot be read must leave the row out");
+
+    // A layout of another snapshot (a cut moved the base) is not used either.
+    search::number_rows(&source, 7, 80, &mut hits);
+    assert_eq!(hits[0].visual_row, None);
 }

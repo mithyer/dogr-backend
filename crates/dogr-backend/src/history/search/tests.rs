@@ -287,9 +287,10 @@ fn eviction_mid_scan_returns_found_hits_instead_of_failing() {
         fn read(&self, from: u64, to: u64) -> io::Result<Vec<Stored>> {
             let n = self.calls.get();
             self.calls.set(n + 1);
-            // First (newest) chunk succeeds with matches; oldest segment is evicted before the second chunk.
+            // First (newest) chunk succeeds with matches; oldest segment is evicted before the second chunk, which
+            // the lines say with `NotFound` (a failing disk is another error, and stays one).
             if n >= 1 {
-                return Err(io::Error::other("the history changed while it was read"));
+                return Err(io::Error::new(io::ErrorKind::NotFound, "the oldest lines were evicted"));
             }
             Ok((from..to)
                 .map(|seq| Stored { seq, flags: 0, display_cols: 6, text: "needle".into(), style: Vec::new() })

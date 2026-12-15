@@ -164,7 +164,17 @@ pub fn search(lines: &dyn Lines, bounds: Bounds, req: &Request, cancelled: &dyn 
             return Err(io::Error::new(io::ErrorKind::Interrupted, "the search was cancelled"));
         }
         let lo = bounds.base.max(hi.saturating_sub(CHUNK_LINES));
-        let chunk = lines.read(lo, hi)?;
+        let chunk = match lines.read(lo, hi) {
+            Ok(chunk) => chunk,
+            // The oldest lines were evicted since the snapshot: they cannot be searched any more, so what is found is
+            // all there is. Any other error is a failed read, and says so.
+            // TEST: history/search/tests.rs[eviction_mid_scan_returns_found_hits_instead_of_failing]
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                out.scanned_lines = origin.saturating_sub(hi);
+                return Ok(out);
+            }
+            Err(e) => return Err(e),
+        };
         if chunk.len() as u64 != hi - lo || chunk[0].seq != lo {
             return Err(io::Error::other("the history changed while it was read"));
         }

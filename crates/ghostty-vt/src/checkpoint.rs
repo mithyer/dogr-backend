@@ -64,15 +64,26 @@ impl Terminal {
     /// * `pending_rows` - as for `checkpoint_primary`, counted on the primary screen.
     ///
     /// Returns the bytes, or `None` when the copy fails.
-    // TEST: checkpoint/tests.rs[a_checkpoint_on_the_alternate_screen_rebuilds_both_screens_without_a_snapshot]
+    // TEST: checkpoint/tests.rs[a_checkpoint_on_the_alternate_screen_rebuilds_both_screens_without_a_snapshot, hidden_primary_checkpoint_under_mode_47_preserves_primary_cursor, the_cursor_a_hidden_primary_gets_back_is_the_one_the_way_in_left_for_it]
     pub fn checkpoint_hidden_primary(&self, pending_rows: u32) -> Option<Vec<u8>> {
         if !self.alt_screen() {
             return Some(self.checkpoint_primary(pending_rows));
         }
         let snapshot = self.snapshot()?;
         let mut primary = Self::restore(&snapshot, usize::MAX)?;
-        // CAN drops a half-received escape sequence, then leave the alternate screen.
-        primary.write(b"\x18\x1b[?1049l");
+        // CAN drops a half-received escape sequence, then leave the alternate screen the way it was entered. Only
+        // 1049 saved the cursor on the way in and puts it back on the way out; leaving a screen entered with 47 or
+        // 1047 that way would restore a cursor nobody saved, which is the top left corner.
+        let leave: &[u8] = if self.dec_mode(1049) {
+            b"\x18\x1b[?1049l"
+        } else if self.dec_mode(1047) {
+            b"\x18\x1b[?1047l"
+        } else if self.dec_mode(47) {
+            b"\x18\x1b[?47l"
+        } else {
+            b"\x18\x1b[?1049l"
+        };
+        primary.write(leave);
         Some(primary.checkpoint_primary(pending_rows))
     }
 

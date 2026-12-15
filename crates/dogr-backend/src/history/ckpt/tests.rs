@@ -192,7 +192,10 @@ fn an_epoch_checkpoint_is_on_disk_before_the_first_line_of_its_epoch() {
     history.checkpoint(ckpt(0), Kind::Epoch);
     history.push(line("first of the epoch"));
     history.flush(true);
-    std::thread::sleep(Duration::from_millis(150));
+    // Wait for the writer to try and fail (a fixed sleep is a guess a loaded machine can lose), then give it a
+    // moment more to wrongly write the line: waiting longer can only make the check stricter, never flaky.
+    until("the writer to notice the failing disk", || !history.healthy());
+    std::thread::sleep(Duration::from_millis(100));
     assert_eq!(history.on_disk(), 0, "the line was written without the checkpoint");
     assert!(!history.healthy(), "a checkpoint that cannot be written is a failing disk");
     std::fs::remove_dir(dir.join("ckpt.tmp")).unwrap();

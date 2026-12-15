@@ -96,6 +96,7 @@ impl Source {
 ///
 /// Returns the lines and which there are, or `None` when the terminal has no history (it is off, or there was never
 /// one).
+// TEST: api/history/tests.rs[a_finished_terminals_history_stays_open_after_a_count_and_while_its_counts_are_asked]
 fn try_snapshot(core: &Core, id: u32, keep: bool) -> Option<(Source, Bounds)> {
     let mut st = core.lock();
     let live = st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
@@ -209,26 +210,58 @@ pub(super) async fn terminal_history_metrics(
         });
     };
     let (base_seq, live_start_seq, alt_screen) = (bounds.base, source.live_start, source.alt_screen);
-    let cols = p.cols;
-    let counted = blocking(move || {
-        let history = &source.history;
-        let layout = match history.metrics().ask(history, cols, METRICS_WAIT) {
-            Answer::Ready(layout) => layout,
-            Answer::Building(done) => return Ok((None, Some(done), true)),
-            Answer::Failed => return Err(unreadable(io::Error::other("counting its rows hit a disk error"))),
-        };
-        // The stored lines, then the live screen's own rows: the same lines `fetch` pages over.
-        let total = source.rows_before(&layout, cols, bounds.end).map_err(unreadable)?;
-        Ok((Some(total), None, history.healthy()))
+    let (cols, end) = (p.cols, bounds.end);
+    let counted = blocking(move || count(&source, end, cols, METRICS_WAIT)).await?;
+    Ok(HistoryMetricsResult {
+        total_visual_rows: counted.total,
+        base_seq,
+        live_start_seq,
+        alt_screen,
+        state: counted.state(),
+        progress: counted.progress,
     })
-    .await?;
-    let (total_visual_rows, progress, healthy) = counted;
-    let state = match (total_visual_rows, healthy) {
-        (None, _) => HistoryState::Building,
-        (_, true) => HistoryState::Ok,
-        (_, false) => HistoryState::Gap,
+}
+
+/// What a count of a terminal's rows found.
+struct Counted {
+    /// The rows of all the lines, or `None` while the count is still running.
+    total: Option<u64>,
+    /// How far a running count is, 0 to 1.
+    progress: Option<f32>,
+    /// Every line the terminal printed is in the history; a disk failure leaves a gap.
+    healthy: bool,
+}
+
+impl Counted {
+    /// The state the call reports: still counting, counted, or counted with a gap in the history.
+    // TEST: api/history/tests.rs[a_count_that_is_not_done_in_time_says_building_with_its_progress, a_counted_history_with_a_gap_says_gap_and_a_running_count_says_building_whatever_the_disk]
+    fn state(&self) -> HistoryState {
+        match (self.total, self.healthy) {
+            (None, _) => HistoryState::Building,
+            (_, true) => HistoryState::Ok,
+            (_, false) => HistoryState::Gap,
+        }
+    }
+}
+
+/// Count the rows of all the lines at a width, waiting a little for a count that is running. Blocks, so call it off
+/// the async runtime.
+///
+/// * `source` - the lines.
+/// * `end` - the line the count stops before: the end of the lines for all of them.
+/// * `cols` - the width in columns.
+/// * `wait` - how long to wait before answering that the count is still running.
+// TEST: api/history/tests.rs[a_count_that_is_not_done_in_time_says_building_with_its_progress]
+fn count(source: &Source, end: u64, cols: u16, wait: Duration) -> Result<Counted, RpcError> {
+    let history = &source.history;
+    let layout = match history.metrics().ask(history, cols, wait) {
+        Answer::Ready(layout) => layout,
+        Answer::Building(done) => return Ok(Counted { total: None, progress: Some(done), healthy: true }),
+        Answer::Failed => return Err(unreadable(io::Error::other("counting its rows hit a disk error"))),
     };
-    Ok(HistoryMetricsResult { total_visual_rows, base_seq, live_start_seq, alt_screen, state, progress })
+    // The stored lines, then the live screen's own rows: the same lines `fetch` pages over.
+    let total = source.rows_before(&layout, cols, end).map_err(unreadable)?;
+    Ok(Counted { total: Some(total), progress: None, healthy: history.healthy() })
 }
 
 /// The page asked for, and the scrollbar numbers of its first row and of the whole terminal when the width is counted.
@@ -340,3 +373,6 @@ pub(super) async fn terminal_history_copy(core: Ctx<'_>, p: HistoryCopyParams) -
     let text = blocking(move || copy(&source, bounds, p.cols, a, b)).await?;
     Ok(HistoryCopyResult { text })
 }
+
+#[cfg(test)]
+mod tests;

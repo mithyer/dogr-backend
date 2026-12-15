@@ -222,6 +222,19 @@ fn a_pass_nobody_asks_about_any_more_stops_with_what_it_has_counted() {
 }
 
 #[test]
+fn peek_gives_a_counted_width_and_never_starts_a_pass() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, small(), 3000, mixed);
+    assert!(history.metrics().peek(&history, 5).is_none(), "nothing is counted yet");
+    assert_eq!(history.metrics().running(), 0, "peeking started a pass");
+    let layout = ready(&history, 5);
+    let peeked = history.metrics().peek(&history, 5).expect("the width is counted now");
+    assert_eq!(peeked.total(&history).unwrap(), layout.total(&history).unwrap());
+    assert!(history.metrics().peek(&history, 6).is_none(), "another width is not");
+    assert_eq!(history.metrics().running(), 0);
+}
+
+#[test]
 fn counts_are_in_use_until_nobody_has_asked_for_the_keep_time() {
     let scratch = Scratch::new();
     let keep = Duration::from_millis(150);

@@ -9,7 +9,7 @@ use super::history_types::*;
 use super::history_wire::{self, Edge, Selection};
 use super::*;
 use crate::history::live::live_lines;
-use crate::history::metrics::{Answer, stored_height};
+use crate::history::metrics::{Answer, Layout, scan, stored_height};
 use crate::history::pager::{self, Anchor, At, Bounds, Lines};
 use crate::history::reflow::reflow;
 use crate::history::{History, Stored};
@@ -20,6 +20,9 @@ const MAX_ROWS: u32 = 512;
 const COPY_CHUNK: u64 = 256;
 /// The most text a copy reads.
 const COPY_MAX_BYTES: usize = 8 << 20;
+/// Why a row count needs two columns or more.
+const NARROW: &str =
+    "rows are counted from 2 columns: at 1 a terminal cuts a character made of several code points apart";
 /// How long a metrics call waits for a count that is still running before it answers `building`.
 const METRICS_WAIT: Duration = Duration::from_millis(200);
 
@@ -52,6 +55,36 @@ impl Lines for Source {
             out.extend_from_slice(&self.live[a as usize..b as usize]);
         }
         Ok(out)
+    }
+}
+
+impl Source {
+    /// The rows of the lines before `seq` at the width `layout` was made for: the counted stored lines, then the
+    /// live screen's own.
+    ///
+    /// * `layout` - the counts of the stored lines.
+    /// * `cols` - the width of `layout`.
+    /// * `seq` - a line, or the end of the lines for all of them.
+    fn rows_before(&self, layout: &Layout, cols: u16, seq: u64) -> io::Result<u64> {
+        let stored = layout.row_of(&self.history, seq.min(self.live_start))?;
+        let above = seq.saturating_sub(self.live_start) as usize;
+        Ok(stored + self.live.iter().take(above).map(|l| u64::from(stored_height(l, cols))).sum::<u64>())
+    }
+
+    /// The line and the row of it that sit at a scrollbar row.
+    ///
+    /// * `layout` - the counts of the stored lines.
+    /// * `cols` - the width of `layout`.
+    /// * `row` - counted from 0 at the oldest row.
+    ///
+    /// Returns `(seq, sub_wrap)`, or `None` when the row is past the last one.
+    fn locate(&self, layout: &Layout, cols: u16, row: u64) -> io::Result<Option<(u64, u32)>> {
+        let stored = layout.row_of(&self.history, self.live_start)?;
+        if row < stored {
+            return layout.locate(&self.history, row);
+        }
+        let heights: Vec<u32> = self.live.iter().map(|l| stored_height(l, cols)).collect();
+        Ok(scan(&heights, self.live_start, row - stored))
     }
 }
 
@@ -112,8 +145,14 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
+/// Where the page is: a place the pager understands, or a scrollbar row that needs the counts to become one.
+enum Place {
+    At(At),
+    Row(u64),
+}
+
 /// The page asked for.
-fn at(target: &HistoryTarget, cols: u16) -> Result<At, RpcError> {
+fn at(target: &HistoryTarget, cols: u16) -> Result<Place, RpcError> {
     let tail = target.tail == Some(true);
     let named = [target.before.is_some(), target.after.is_some(), target.around.is_some(), tail];
     if named.iter().filter(|set| **set).count() != 1 {
@@ -126,10 +165,18 @@ fn at(target: &HistoryTarget, cols: u16) -> Result<At, RpcError> {
         return Err(RpcError::invalid_params("scroll_cols is at least 1"));
     }
     Ok(match (target.before, target.after, &target.around) {
-        (Some(a), ..) => At::Before(a),
-        (_, Some(a), _) => At::After(a),
-        (.., Some(around)) => At::Around(around.anchor),
-        _ => At::Tail { scroll_up: target.scroll_up.unwrap_or(0), scroll_cols: target.scroll_cols.unwrap_or(cols) },
+        (Some(a), ..) => Place::At(At::Before(a)),
+        (_, Some(a), _) => Place::At(At::After(a)),
+        (.., Some(around)) => match (around.anchor, around.visual_row) {
+            (Some(anchor), None) => Place::At(At::Around(anchor)),
+            (None, Some(_)) if cols < 2 => return Err(RpcError::invalid_params(NARROW)),
+            (None, Some(row)) => Place::Row(row),
+            _ => return Err(RpcError::invalid_params("around needs exactly one of anchor and visual_row")),
+        },
+        _ => Place::At(At::Tail {
+            scroll_up: target.scroll_up.unwrap_or(0),
+            scroll_cols: target.scroll_cols.unwrap_or(cols),
+        }),
     })
 }
 
@@ -148,9 +195,7 @@ pub(super) async fn terminal_history_metrics(
 ) -> Result<HistoryMetricsResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
     if p.cols < 2 {
-        return Err(RpcError::invalid_params(
-            "cols is at least 2 for the metrics: at 1 a terminal cuts a character made of several code points apart",
-        ));
+        return Err(RpcError::invalid_params(NARROW));
     }
     let Some((source, bounds)) = try_snapshot(core, id, true) else {
         let alt_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
@@ -172,10 +217,9 @@ pub(super) async fn terminal_history_metrics(
             Answer::Building(done) => return Ok((None, Some(done), true)),
             Answer::Failed => return Err(unreadable(io::Error::other("counting its rows hit a disk error"))),
         };
-        // The stored lines before the live screen, then the live screen's own rows: the same lines `fetch` pages over.
-        let stored = layout.row_of(history, source.live_start).map_err(unreadable)?;
-        let live: u64 = source.live.iter().map(|l| u64::from(stored_height(l, cols))).sum();
-        Ok((Some(stored + live), None, history.healthy()))
+        // The stored lines, then the live screen's own rows: the same lines `fetch` pages over.
+        let total = source.rows_before(&layout, cols, bounds.end).map_err(unreadable)?;
+        Ok((Some(total), None, history.healthy()))
     })
     .await?;
     let (total_visual_rows, progress, healthy) = counted;
@@ -187,17 +231,66 @@ pub(super) async fn terminal_history_metrics(
     Ok(HistoryMetricsResult { total_visual_rows, base_seq, live_start_seq, alt_screen, state, progress })
 }
 
+/// The page asked for, and the scrollbar numbers of its first row and of the whole terminal when the width is counted.
+///
+/// * `source` - the lines.
+/// * `bounds` - which lines there are.
+/// * `cols` - the viewer's width.
+/// * `limit` - the most rows in the page.
+/// * `place` - where the page is. A scrollbar row waits a little for the counts; any other place only uses counts
+///   that exist already, because a page must not start a count the viewer did not ask for.
+fn fetch_page(
+    source: &Source,
+    bounds: Bounds,
+    cols: u16,
+    limit: usize,
+    place: Place,
+) -> Result<(pager::Page, Option<(u64, u64)>), RpcError> {
+    let metrics = source.history.metrics();
+    let (at, layout) = match place {
+        Place::At(at) => (at, if cols >= 2 { metrics.peek(&source.history, cols) } else { None }),
+        Place::Row(row) => {
+            let layout = match metrics.ask(&source.history, cols, METRICS_WAIT) {
+                Answer::Ready(layout) => layout,
+                Answer::Building(_) => {
+                    return Err(RpcError::new(
+                        "unavailable",
+                        "the rows at this width are still being counted",
+                        "ask terminal.history.metrics until it says ok, then fetch around the row",
+                    ));
+                }
+                Answer::Failed => return Err(unreadable(io::Error::other("counting its rows hit a disk error"))),
+            };
+            // A row past the last one is an anchor past the end: the newest row.
+            let found = source.locate(&layout, cols, row).map_err(unreadable)?;
+            let anchor =
+                found.map_or(Anchor { seq: bounds.end, sub_wrap: 0 }, |(seq, sub_wrap)| Anchor { seq, sub_wrap });
+            (At::Around(anchor), Some(layout))
+        }
+    };
+    let page = pager::page(source, bounds, cols, limit, at).map_err(unreadable)?;
+    let numbers = match (&layout, page.rows.first()) {
+        (Some(layout), Some(first)) => {
+            let first_row =
+                source.rows_before(layout, cols, first.seq).map_err(unreadable)? + u64::from(first.sub_wrap);
+            Some((first_row, source.rows_before(layout, cols, bounds.end).map_err(unreadable)?))
+        }
+        _ => None,
+    };
+    Ok((page, numbers))
+}
+
 pub(super) async fn terminal_history_fetch(
     core: Ctx<'_>,
     p: HistoryFetchParams,
 ) -> Result<HistoryFetchResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
     width(p.cols)?;
-    let at = at(&p.target, p.cols)?;
+    let place = at(&p.target, p.cols)?;
     let limit = p.limit.filter(|n| *n > 0).unwrap_or(u32::from(p.rows)).clamp(1, MAX_ROWS) as usize;
     let (source, bounds) = snapshot(core, id)?;
     let live_start_seq = source.live_start;
-    let page = blocking(move || pager::page(&source, bounds, p.cols, limit, at).map_err(unreadable)).await?;
+    let (page, numbers) = blocking(move || fetch_page(&source, bounds, p.cols, limit, place)).await?;
     let anchor = |r: &crate::history::reflow::VisualRow| Anchor { seq: r.seq, sub_wrap: r.sub_wrap };
     let (head_anchor, tail_anchor) = (page.rows.first().map(anchor), page.rows.last().map(anchor));
     let (styles, links, rows) = history_wire::encode(&page.rows);
@@ -211,6 +304,8 @@ pub(super) async fn terminal_history_fetch(
         has_more_after: page.more_after,
         live_start_seq,
         clamped: page.clamped,
+        first_visual_row: numbers.map(|n| n.0),
+        total_visual_rows: numbers.map(|n| n.1),
     })
 }
 

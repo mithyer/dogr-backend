@@ -95,3 +95,72 @@ fn a_terminal_on_another_machine_is_counted_through_its_route() {
     assert_eq!(m["total_visual_rows"], all_rows(&mut c, &there, 80).len(), "{m}");
     assert_eq!(refused(&mut c, "rohan/t999", 80), "not_found");
 }
+
+/// The rows of a page as `all_rows` lists them: the row's place in its line, and its text.
+fn listed(page: &Value) -> Vec<(Value, String)> {
+    let rows = page["rows"].as_array().unwrap();
+    rows.iter().map(|r| (json!({"seq": r["seq"], "sub_wrap": r["sub_wrap"]}), row_text(r))).collect()
+}
+
+#[test]
+fn a_page_around_a_scrollbar_row_holds_that_row_and_numbers_its_first_row() {
+    let s = small_memory();
+    let t = run(&s, &["sh", "-c", &script(&s, &format!("{COUNT_TO_3000}; w go"))]);
+    wait_until("the last line", || text(&s, &t).contains("n3000"));
+    let mut c = s.connect();
+    for cols in [80, 7] {
+        let all = all_rows(&mut c, &t, cols);
+        let total = all.len() as u64;
+        assert_eq!(counted(&mut c, &t, cols)["total_visual_rows"], total);
+        // The first row, one inside the disk, rows of the live screen, and one past the last. Five rows a page, so a
+        // row is only found when the core placed it right.
+        for row in [0, 1, total / 2, total - 10, total - 1, total + 50] {
+            let params =
+                json!({"terminal": t, "cols": cols, "rows": 24, "limit": 5, "target": {"around": {"visual_row": row}}});
+            let page = call(&mut c, "terminal.history.fetch", params);
+            let (first, rows) = (page["first_visual_row"].as_u64().unwrap(), listed(&page));
+            let want = &all[first as usize..first as usize + rows.len()];
+            assert_eq!(rows, want, "the page's rows are those numbered from {first}: {cols} columns, row {row}");
+            let row = row.min(total - 1);
+            assert!(first <= row && row < first + rows.len() as u64, "row {row} is in {first}..+{}", rows.len());
+            assert_eq!(page["total_visual_rows"], total);
+        }
+    }
+}
+
+#[test]
+fn a_page_is_numbered_only_when_its_width_was_counted_before() {
+    let s = small_memory();
+    let t = run(&s, &["sh", "-c", &script(&s, &format!("{COUNT_TO_3000}; w go"))]);
+    wait_until("the last line", || text(&s, &t).contains("n3000"));
+    let mut c = s.connect();
+    let cold = fetch(&mut c, &t, 80, json!({"tail": true}));
+    assert!(cold.get("first_visual_row").is_none() && cold.get("total_visual_rows").is_none(), "{cold}");
+    // Fetching started no count: the first metrics call is the one that does.
+    let m = counted(&mut c, &t, 80);
+    let page = fetch(&mut c, &t, 80, json!({"tail": true}));
+    let first = page["first_visual_row"].as_u64().unwrap();
+    assert_eq!(
+        first + listed(&page).len() as u64,
+        m["total_visual_rows"].as_u64().unwrap(),
+        "the newest rows end the count"
+    );
+    assert_eq!(page["total_visual_rows"], m["total_visual_rows"]);
+    // One column is never counted, and still pages.
+    let narrow = fetch(&mut c, &t, 1, json!({"tail": true}));
+    assert!(narrow.get("total_visual_rows").is_none() && !narrow["rows"].as_array().unwrap().is_empty(), "{narrow}");
+}
+
+#[test]
+fn around_needs_one_of_an_anchor_and_a_row_and_a_row_needs_two_columns() {
+    let s = small_memory();
+    let t = run(&s, &["sleep", "100"]);
+    let mut c = s.connect();
+    let mut kind = |cols: u16, around: Value| {
+        let params = json!({"terminal": t, "cols": cols, "rows": 24, "target": {"around": around}});
+        c.call(1, "terminal.history.fetch", params)["error"]["data"]["kind"].clone()
+    };
+    assert_eq!(kind(80, json!({})), "invalid_params");
+    assert_eq!(kind(80, json!({"anchor": {"seq": 0}, "visual_row": 3})), "invalid_params");
+    assert_eq!(kind(1, json!({"visual_row": 3})), "invalid_params");
+}

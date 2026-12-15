@@ -127,6 +127,11 @@ struct Width {
 }
 
 impl Width {
+    /// What a viewer gets for this width as of `base..end`.
+    fn layout(&self, base: u64, end: u64) -> Layout {
+        Layout { cols: self.cols, base, end, first: self.first, cum: self.cum.clone() }
+    }
+
     /// Whole blocks remain to be counted at `end`.
     fn behind(&self, end: u64) -> bool {
         (self.first + self.cum.len() as u64 + 1) * BLOCK <= end
@@ -223,6 +228,30 @@ impl Metrics {
         widths.iter().any(|c| c.lock().asked.elapsed() < self.cfg.keep)
     }
 
+    /// The layout of a width that is already counted, or `None`: unlike `ask` it never starts a pass and never waits.
+    /// Asking counts as a use of the width, as `ask` does.
+    ///
+    /// * `history` - the history to count.
+    /// * `cols` - the width in columns.
+    // TEST: history/metrics/tests.rs[peek_gives_a_counted_width_and_never_starts_a_pass]
+    pub fn peek(&self, history: &History, cols: u16) -> Option<Layout> {
+        let cell = self
+            .widths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|c| c.lock().cols == cols)?
+            .clone();
+        let mut w = cell.lock();
+        let (base, end) = (history.visible_from(), history.next_seq());
+        w.rebase(base);
+        let counted = !w.behind(end);
+        counted.then(|| {
+            w.asked = Instant::now();
+            w.layout(base, end)
+        })
+    }
+
     /// The history is closed: stop every pass and drop its indexes.
     pub fn close(&self) {
         for cell in self.widths.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
@@ -266,7 +295,7 @@ impl Metrics {
                 return Answer::Failed;
             }
             if !w.behind(end) {
-                return Answer::Ready(Layout { cols, base, end, first: w.first, cum: w.cum.clone() });
+                return Answer::Ready(w.layout(base, end));
             }
             if !w.running {
                 w.running = true;
@@ -436,7 +465,13 @@ impl Layout {
 }
 
 /// The line that holds a row, given the rows of the lines from `first_seq` on.
-fn scan(heights: &[u32], first_seq: u64, mut row: u64) -> Option<(u64, u32)> {
+///
+/// * `heights` - the rows of each line.
+/// * `first_seq` - the seq of the first line.
+/// * `row` - counted from 0 at the first line's first row.
+///
+/// Returns `(seq, sub_wrap)`, or `None` when the row is past the last line.
+pub fn scan(heights: &[u32], first_seq: u64, mut row: u64) -> Option<(u64, u32)> {
     for (i, &h) in heights.iter().enumerate() {
         if row < u64::from(h) {
             return Some((first_seq + i as u64, row as u32));

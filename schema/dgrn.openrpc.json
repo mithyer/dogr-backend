@@ -398,16 +398,29 @@
         "type": "object"
       },
       "HistoryAround": {
-        "description": "Rows centered on an anchor.",
+        "description": "Rows centered on a row: set exactly one of `anchor` and `visual_row`.",
         "properties": {
           "anchor": {
-            "$ref": "#/components/schemas/Anchor",
-            "description": "The row to center on."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The row to center on, by its place in a line."
+          },
+          "visual_row": {
+            "description": "The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` at least 2). The\nwidth must be counted already: while `metrics` still says `building` this is `unavailable`. A number past the\nlast row centers on the newest row.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
-        "required": [
-          "anchor"
-        ],
         "type": "object"
       },
       "HistoryColor": {
@@ -475,6 +488,15 @@
             "description": "The anchor asked for was older than what is kept: the page is what is left, from the oldest row.",
             "type": "boolean"
           },
+          "first_visual_row": {
+            "description": "The number of the page's first row, from 0 at the oldest row (the scrollbar's coordinate; `metrics` counts the\nsame rows). Left out when the width is not counted yet, at 1 column and for an empty page: the counts are\nnever started for it, ask `metrics`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "has_more_after": {
             "description": "There are newer rows than the page.",
             "type": "boolean"
@@ -531,6 +553,15 @@
               }
             ],
             "description": "The last row's anchor; left out for an empty page."
+          },
+          "total_visual_rows": {
+            "description": "The rows of the whole terminal at `cols`, as `metrics` gives them; left out when `first_visual_row` could not\nbe.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

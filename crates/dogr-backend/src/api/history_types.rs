@@ -5,11 +5,15 @@ use crate::history::pager::Anchor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Rows centered on an anchor.
+/// Rows centered on a row: set exactly one of `anchor` and `visual_row`.
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct HistoryAround {
-    /// The row to center on.
-    pub anchor: Anchor,
+    /// The row to center on, by its place in a line.
+    pub anchor: Option<Anchor>,
+    /// The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` at least 2). The
+    /// width must be counted already: while `metrics` still says `building` this is `unavailable`. A number past the
+    /// last row centers on the newest row.
+    pub visual_row: Option<u64>,
 }
 
 /// Which rows to fetch: set exactly one of `before`, `after`, `around` and `tail`.
@@ -166,6 +170,15 @@ pub struct HistoryFetchResult {
     pub live_start_seq: u64,
     /// The anchor asked for was older than what is kept: the page is what is left, from the oldest row.
     pub clamped: bool,
+    /// The number of the page's first row, from 0 at the oldest row (the scrollbar's coordinate; `metrics` counts the
+    /// same rows). Left out when the width is not counted yet, at 1 column and for an empty page: the counts are
+    /// never started for it, ask `metrics`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_visual_row: Option<u64>,
+    /// The rows of the whole terminal at `cols`, as `metrics` gives them; left out when `first_visual_row` could not
+    /// be.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_visual_rows: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

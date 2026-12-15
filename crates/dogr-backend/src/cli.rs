@@ -902,6 +902,7 @@ pub const API_ONLY: &[&str] = &[
     "terminal.history.metrics",
     "terminal.history.fetch",
     "terminal.history.copy",
+    "terminal.history.search",
 ];
 
 #[cfg(test)]

@@ -225,6 +225,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.history.metrics",
     "terminal.history.fetch",
     "terminal.history.copy",
+    "terminal.history.search",
 ];
 
 /// Where a call goes when it isn't here.

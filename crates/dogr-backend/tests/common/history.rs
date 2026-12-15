@@ -37,4 +37,14 @@ pub fn all_rows(c: &mut Conn, t: &str, cols: u16) -> Vec<(Value, String)> {
     }
 }
 
+/// The counts at a width once they are ready: asks again while the core says it is still building.
+pub fn counted(c: &mut Conn, t: &str, cols: u16) -> Value {
+    let mut result = Value::Null;
+    wait_until("the rows to be counted", || {
+        result = call(c, "terminal.history.metrics", json!({"terminal": t, "cols": cols, "rows": 24}));
+        result["state"] != "building"
+    });
+    result
+}
+
 pub const COUNT_TO_3000: &str = "i=1; while [ $i -le 3000 ]; do echo n$i; i=$((i+1)); done";

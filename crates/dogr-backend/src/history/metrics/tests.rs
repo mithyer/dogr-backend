@@ -126,6 +126,16 @@ fn assert_matches_reflow(history: &History, layout: &Layout, lines: &[Stored], c
     }
     assert_eq!(layout.locate(history, rows.len() as u64).unwrap(), None);
     assert_eq!(layout.row_of(history, last + 1).unwrap(), rows.len() as u64, "the row after the last line");
+    // Many lines at once, in no order and with repeats, past either end too: each is where the full reflow has it.
+    let mut seqs: Vec<u64> = (first..=last + 1).step_by(61).collect();
+    seqs.reverse();
+    seqs.extend([last, first, 1024, 1024, 0, last + 99]);
+    let together = layout.rows_of(history, &seqs).unwrap();
+    for (seq, row) in seqs.iter().zip(&together) {
+        let seq = (*seq).clamp(first, last + 1);
+        let want = rows.iter().position(|r| r.seq == seq && r.sub_wrap == 0).unwrap_or(rows.len());
+        assert_eq!(*row, want as u64, "line {seq} among many at {cols}");
+    }
 }
 
 #[test]

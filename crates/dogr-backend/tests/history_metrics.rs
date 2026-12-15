@@ -6,16 +6,6 @@ use common::history::*;
 use common::*;
 use serde_json::{Value, json};
 
-/// The counts at a width once they are ready: asks again while the core says it is still building.
-fn counted(c: &mut Conn, t: &str, cols: u16) -> Value {
-    let mut result = Value::Null;
-    wait_until("the rows to be counted", || {
-        result = call(c, "terminal.history.metrics", json!({"terminal": t, "cols": cols, "rows": 24}));
-        result["state"] != "building"
-    });
-    result
-}
-
 /// What `metrics` says about a call that must fail: the kind of its error.
 fn refused(c: &mut Conn, t: &str, cols: u16) -> Value {
     c.call(1, "terminal.history.metrics", json!({"terminal": t, "cols": cols, "rows": 24}))["error"]["data"]["kind"]

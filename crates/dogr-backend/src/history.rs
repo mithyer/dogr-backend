@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod pager;
 pub mod recover;
 pub mod reflow;
+pub mod search;
 pub(crate) mod store;
 pub mod tap;
 

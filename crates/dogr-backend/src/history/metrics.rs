@@ -22,6 +22,8 @@ mod pass;
 
 use super::{History, Stored, flags, line};
 pub use index::IndexCache;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
@@ -425,19 +427,52 @@ impl Layout {
     /// * `seq` - the line, from the first readable one to the end (the end is the row after the last).
     // TEST: history/metrics/tests.rs[the_layout_totals_and_places_match_a_full_reflow]
     pub fn row_of(&self, history: &History, seq: u64) -> io::Result<u64> {
+        Ok(self.rows_of(history, &[seq])?[0])
+    }
+
+    /// The rows where several lines start, reading each stretch of lines once however many of them are in it: a page
+    /// of search matches costs the blocks it sits in, not a block each.
+    ///
+    /// * `history` - the history this was made for.
+    /// * `seqs` - the lines, as `row_of` takes them, in any order.
+    ///
+    /// Returns the rows in the order of `seqs`, or an error when lines went missing since the layout was made.
+    // TEST: history/metrics/tests.rs[the_layout_totals_and_places_match_a_full_reflow]
+    pub fn rows_of(&self, history: &History, seqs: &[u64]) -> io::Result<Vec<u64>> {
         let p = self.parts();
-        let seq = seq.clamp(self.base, self.end);
-        if seq < p.head.1 {
-            return self.sum(history, (p.head.0, seq));
+        // The rows of each line of a stretch (the head, one block, or the tail), kept once read.
+        let mut read: HashMap<(u64, u64), Vec<u32>> = HashMap::new();
+        let mut rows_in = |stretch: (u64, u64), upto: u64| -> io::Result<u64> {
+            let heights = match read.entry(stretch) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(self.lines(history, stretch)?),
+            };
+            Ok(heights[..(upto - stretch.0) as usize].iter().map(|&h| u64::from(h)).sum())
+        };
+        let counted = self.cum.last().copied().unwrap_or(0);
+        let mut head = None;
+        let mut out = Vec::with_capacity(seqs.len());
+        for &seq in seqs {
+            let seq = seq.clamp(self.base, self.end);
+            if seq < p.head.1 {
+                out.push(rows_in(p.head, seq)?);
+                continue;
+            }
+            let head = match head {
+                Some(rows) => rows,
+                None => *head.insert(rows_in(p.head, p.head.1)?),
+            };
+            out.push(if seq < p.blocks.1 {
+                // Inside a counted block: the blocks before it, then its lines before this one.
+                let b = (seq / BLOCK - self.first) as usize;
+                let lo = (self.first + b as u64) * BLOCK;
+                let before = if b == 0 { 0 } else { self.cum[b - 1] };
+                head + before + rows_in((lo, lo + BLOCK), seq)?
+            } else {
+                head + counted + rows_in(p.tail, seq)?
+            });
         }
-        let head = self.sum(history, p.head)?;
-        if seq < p.blocks.1 {
-            // Inside a counted block: the blocks before it, then its lines before this one.
-            let b = (seq / BLOCK - self.first) as usize;
-            let before = if b == 0 { 0 } else { self.cum[b - 1] };
-            return Ok(head + before + self.sum(history, ((self.first + b as u64) * BLOCK, seq))?);
-        }
-        Ok(head + self.cum.last().copied().unwrap_or(0) + self.sum(history, (p.tail.0, seq))?)
+        Ok(out)
     }
 
     /// The line and the row of it that sit at a row.

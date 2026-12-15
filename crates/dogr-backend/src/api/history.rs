@@ -66,9 +66,30 @@ impl Source {
     /// * `cols` - the width of `layout`.
     /// * `seq` - a line, or the end of the lines for all of them.
     fn rows_before(&self, layout: &Layout, cols: u16, seq: u64) -> io::Result<u64> {
-        let stored = layout.row_of(&self.history, seq.min(self.live_start))?;
-        let above = seq.saturating_sub(self.live_start) as usize;
-        Ok(stored + self.live.iter().take(above).map(|l| u64::from(stored_height(l, cols))).sum::<u64>())
+        Ok(self.rows_before_each(layout, cols, &[seq])?[0])
+    }
+
+    /// [`Source::rows_before`] for several lines, reading each stretch of stored lines once.
+    ///
+    /// * `layout` - the counts of the stored lines.
+    /// * `cols` - the width of `layout`.
+    /// * `seqs` - lines, or the end of the lines, in any order.
+    ///
+    /// Returns the rows before each, in the order of `seqs`.
+    // TEST: tests/history_search.rs[matches_say_their_row_in_the_scrollbar_and_the_wrapped_row_they_start_in]
+    fn rows_before_each(&self, layout: &Layout, cols: u16, seqs: &[u64]) -> io::Result<Vec<u64>> {
+        let stored: Vec<u64> = seqs.iter().map(|&seq| seq.min(self.live_start)).collect();
+        let mut rows = layout.rows_of(&self.history, &stored)?;
+        // The live lines above a line add their rows: running totals, as far as the farthest line needs.
+        let most = seqs.iter().map(|&seq| seq.saturating_sub(self.live_start) as usize).max().unwrap_or(0);
+        let mut above = vec![0u64];
+        for l in self.live.iter().take(most) {
+            above.push(above[above.len() - 1] + u64::from(stored_height(l, cols)));
+        }
+        for (row, &seq) in rows.iter_mut().zip(seqs) {
+            *row += above[seq.saturating_sub(self.live_start) as usize];
+        }
+        Ok(rows)
     }
 
     /// The line and the row of it that sit at a scrollbar row.
@@ -373,6 +394,9 @@ pub(super) async fn terminal_history_copy(core: Ctx<'_>, p: HistoryCopyParams) -
     let text = blocking(move || copy(&source, bounds, p.cols, a, b)).await?;
     Ok(HistoryCopyResult { text })
 }
+
+mod search;
+pub(super) use search::terminal_history_search;
 
 #[cfg(test)]
 mod tests;

@@ -27,6 +27,8 @@ pub const FEATURES: &[&str] = &[
     "put_chunks",
     // A client can page history: `terminal.history.fetch`, `.metrics` and the `history` event, which it needs together.
     "paged_history",
+    // A client can search a terminal's whole history in windows of lines: `terminal.history.search`.
+    "disk_search",
     crate::network::FEATURE,
 ];
 
@@ -159,6 +161,9 @@ methods! { Ctx<'_>;
     "terminal.history.copy" => terminal_history_copy, HistoryCopyParams => HistoryCopyResult,
         "The text between two cells of a terminal's history at the caller's width: rows of one line joined, a newline between lines. Reads across the stored lines and the live screen.",
         errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "denied"];
+    "terminal.history.search" => terminal_history_search, HistorySearchParams => HistorySearchResult,
+        "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
+        errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "cancelled", "denied"];
     "terminal.attach" => terminal_attach, AttachParams => AttachResult,
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed", "denied"];

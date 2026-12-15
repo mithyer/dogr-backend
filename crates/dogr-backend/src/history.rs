@@ -9,6 +9,7 @@ pub mod ckpt;
 pub mod extract;
 pub mod limits;
 pub mod line;
+pub mod recover;
 pub(crate) mod store;
 pub mod tap;
 

@@ -2,7 +2,6 @@
 //! terminal, adoption after a restart, and what happens when a program ends.
 
 use crate::api::CoreInfo;
-use crate::history::{Start, Tap};
 use crate::holder_proto::{self as proto, Exit, Goodbye};
 use crate::paths::Paths;
 use crate::paths::{read_state, write_atomic};
@@ -22,7 +21,9 @@ mod histories;
 mod holder_log;
 mod holders;
 mod persistence;
+mod rebuild;
 use persistence::RegistryWriter;
+use rebuild::Rebuilt;
 
 pub struct Core {
     pub info: CoreInfo,

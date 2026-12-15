@@ -32,6 +32,8 @@ pub enum Start {
     Resume,
     /// The cursor row: what is painted above it (a restored old screen and its banner) is display only.
     Cursor,
+    /// A screen rebuilt from a checkpoint: the first unexported row is where the checkpoint says.
+    Placed(Placement),
 }
 
 /// The history of one terminal and the extractor that fills it.
@@ -86,6 +88,7 @@ impl Tap {
             Start::Top => Extractor::new(screen),
             Start::Resume => Extractor::resume(screen),
             Start::Cursor => Extractor::at_cursor(screen),
+            Start::Placed(place) => Extractor::placed(screen, place),
         }
         .ok_or_else(|| io::Error::other("the screen cannot track a row"))?;
         let entry = Some(extractor.placement(screen));
@@ -95,6 +98,45 @@ impl Tap {
             tap.extractor.mark_gap();
         }
         Ok(tap)
+    }
+
+    /// Rebuild a terminal from a checkpoint after a crash: its screen, and a tap that continues the history where the
+    /// checkpoint stood. The caller has cut the history back to `ckpt.committed_next_seq` and then gives the
+    /// returned tap the holder's output from `ckpt.holder_raw_offset` on, which exports the lines the cut removed.
+    ///
+    /// * `history` - the terminal's history, whose next seq is `ckpt.committed_next_seq`.
+    /// * `ckpt` - the checkpoint to start from.
+    /// * `scrollback` - bytes of scrollback the new screen keeps.
+    /// * `cols`, `rows` - the holder's terminal size now, which may differ from the checkpoint's.
+    ///
+    /// Returns the screen and the tap, or an error when the screen cannot track a row.
+    // TEST: history/tap/tests.rs[a_run_restored_from_any_checkpoint_has_the_lines_and_the_screen_of_the_live_run, a_run_restored_after_a_resize_the_checkpoint_missed_reflows_with_its_mark, a_run_restored_inside_an_unpainted_alternate_screen_replays_into_the_alternate_screen]
+    pub fn restore(
+        history: Arc<History>,
+        ckpt: &Ckpt,
+        scrollback: usize,
+        cols: u16,
+        rows: u16,
+    ) -> io::Result<(Screen, Tap)> {
+        let mut screen = Screen::new(ckpt.cols, ckpt.rows, scrollback);
+        let (primary, alt) = ckpt.payload.split_at((ckpt.primary_len as usize).min(ckpt.payload.len()));
+        screen.write(primary);
+        // The mark goes in while the primary screen shows: the alternate one has no scrollback to place it in.
+        let place = Placement { pending_rows: ckpt.pending_rows, ref_row: ckpt.ref_row };
+        let mut tap = Tap::new(history, &mut screen, Start::Placed(place), false)?;
+        if ckpt.alt_screen {
+            // A checkpoint taken after a resize inside the alternate screen holds the primary screen alone. The
+            // program is still on the alternate one, so the replay must land there, not in the history.
+            let blank = Screen::checkpoint_alt_blank();
+            screen.write(if ckpt.alt_painted { alt } else { &blank });
+            tap.in_alt = screen.alt_screen();
+        }
+        tap.raw_offset = ckpt.holder_raw_offset;
+        // After the mark is placed, so the reflow carries it along; takes no checkpoint, the replay owes none.
+        if (cols, rows) != (ckpt.cols, ckpt.rows) {
+            tap.reshape(&mut screen, cols, rows);
+        }
+        Ok((screen, tap))
     }
 
     /// Cut the history here: reads show nothing from before the next line, though it stays stored.
@@ -230,13 +272,21 @@ impl Tap {
     /// * `cols`, `rows` - the new size.
     // TEST: history/tap/tests.rs[a_resize_inside_the_alternate_screen_keeps_the_old_size_primary_payload]
     pub fn resize(&mut self, held: usize, screen: &mut Screen, cols: u16, rows: u16) {
+        self.reshape(screen, cols, rows);
+        if !screen.alt_screen() {
+            self.capture(held, screen, Kind::Resize);
+        }
+    }
+
+    /// Resize the screen and keep what the tap knows about it true: the payload of the hidden primary screen is
+    /// taken at the old size first, and the placement of the unexported rows follows the reflow.
+    fn reshape(&mut self, screen: &mut Screen, cols: u16, rows: u16) {
         if screen.alt_screen() {
             self.hidden_primary(screen);
         }
         screen.resize(cols, rows);
         if !screen.alt_screen() {
             self.entry = Some(self.extractor.placement(screen));
-            self.capture(held, screen, Kind::Resize);
         }
     }
 

@@ -85,11 +85,19 @@ impl Terminal {
         if !self.alt_screen() {
             return Vec::new();
         }
-        // The primary screen's pen, margins and charsets must not leak into this one; autowrap is on again
-        // because the soft reset turns it off.
-        let mut out = b"\x1b[?1049h\x1b[!p\x1b[?7h".to_vec();
+        let mut out = Self::checkpoint_alt_blank();
         out.extend(self.checkpoint_screen());
         out
+    }
+
+    /// Bytes that switch a terminal rebuilt by `checkpoint_primary` to an empty alternate screen: for a checkpoint
+    /// that knows the program is on the alternate screen but could not store what it painted there.
+    ///
+    /// The primary screen's pen, margins and charsets must not leak into the alternate one, and autowrap is on again
+    /// because the soft reset turns it off.
+    // TEST: dogr-backend history/tap/tests.rs[a_run_restored_inside_an_unpainted_alternate_screen_replays_into_the_alternate_screen]
+    pub fn checkpoint_alt_blank() -> Vec<u8> {
+        b"\x1b[?1049h\x1b[!p\x1b[?7h".to_vec()
     }
 
     /// The last `pending` rows of scrollback (at least one, at most what it holds), left in the terminal's own

@@ -352,3 +352,54 @@ fn a_segment_half_deleted_by_a_crash_is_finished_on_reopen() {
     assert_eq!(store.next_seq(), 20);
     assert!(!segment_files(&scratch.dir()).iter().any(|n| n.starts_with("seg_0.")));
 }
+
+/// Twenty lines in segments that start at 0, 5, 10 and 15.
+fn twenty_lines(scratch: &Scratch, opts: &Options) {
+    let mut store = Store::open(&scratch.dir(), opts).unwrap();
+    let all: Vec<Line> = (0..20).map(|i| line(&format!("line number {i:02}"))).collect();
+    store.append(&all.iter().collect::<Vec<_>>()).unwrap();
+}
+
+#[test]
+fn a_folder_is_cut_back_to_a_seq_and_counts_on_from_there() {
+    let scratch = Scratch::new();
+    let opts = Options { segment_bytes: 100, ..Options::default() };
+    twenty_lines(&scratch, &opts);
+    // Inside a segment: the later segments go, the one holding the seq keeps its first two lines.
+    store::cut_dir_to(&scratch.dir(), 12).unwrap();
+    let mut store = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!((store.starts(), store.next_seq()), (&[0, 5, 10][..], 12));
+    store.append(&[&line("again")]).unwrap();
+    let got = store::read_disk(&scratch.dir(), store.starts(), 13, 8, 13).unwrap();
+    assert_eq!(texts(&got), ["line number 08", "line number 09", "line number 10", "line number 11", "again"]);
+    drop(store);
+    // Cutting twice, or past the end, changes nothing.
+    store::cut_dir_to(&scratch.dir(), 13).unwrap();
+    store::cut_dir_to(&scratch.dir(), 99).unwrap();
+    assert_eq!(Store::open(&scratch.dir(), &opts).unwrap().next_seq(), 13);
+    // On the first seq of a segment.
+    store::cut_dir_to(&scratch.dir(), 10).unwrap();
+    let store = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!((store.starts(), store.next_seq()), (&[0, 5][..], 10));
+}
+
+#[test]
+fn a_cut_to_the_first_seq_of_the_only_segment_left_keeps_the_count() {
+    let scratch = Scratch::new();
+    let opts = Options { segment_bytes: 100, ..Options::default() };
+    twenty_lines(&scratch, &opts);
+    let mut store = Store::open(&scratch.dir(), &opts).unwrap();
+    store.evict_before(15).unwrap();
+    drop(store);
+    assert_eq!(segment_files(&scratch.dir()).len(), 3);
+    store::cut_dir_to(&scratch.dir(), 15).unwrap();
+    // No lines are left, but a new one is still seq 15 and not 0 again.
+    let mut store = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!(store.next_seq(), 15);
+    store.append(&[&line("after")]).unwrap();
+    assert_eq!(store.starts(), [15]);
+    // Below every segment there is nothing to cut back to: the folder stays as it is.
+    drop(store);
+    store::cut_dir_to(&scratch.dir(), 3).unwrap();
+    assert_eq!(Store::open(&scratch.dir(), &opts).unwrap().next_seq(), 16);
+}

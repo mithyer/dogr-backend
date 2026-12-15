@@ -147,3 +147,86 @@ fn a_restart_counts_the_holders_output_on_and_takes_no_checkpoint_of_its_own() {
     assert_eq!(checkpoint(&folder).unwrap().holder_raw_offset, "hello\r\nagain\r\n".len() as u64);
     touch(&s, "stop");
 }
+
+/// Kill the core with SIGKILL, as a crash does, and wait until it is gone. Its holder and the terminals live on.
+fn crash_core(s: &Session) {
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_until("core gone", || !pid_alive(pid));
+}
+
+/// How many lines the files in a history folder hold, counted from the sizes of their index files (a 16-byte header,
+/// then 24 bytes a line: `store.rs`), so a core that is writing them is not disturbed.
+fn lines_on_disk(folder: &std::path::Path) -> u64 {
+    let sizes = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    sizes
+        .filter(|e| e.path().extension().is_some_and(|x| x == "idx"))
+        .map(|e| e.metadata().unwrap().len().saturating_sub(16) / 24)
+        .sum()
+}
+
+/// The bytes the terminal gets for the lines `n<from>` to `n<to>`.
+fn bytes_of_lines(from: u32, to: u32) -> u64 {
+    (from..=to).map(|i| format!("n{i}\r\n").len() as u64).sum()
+}
+
+// TEST target for runtime/rebuild.rs (`restore_from_checkpoint`), history/store.rs (`cut_dir_to`),
+// history/tap.rs (`Tap::restore`), history/recover.rs (`plan`)
+#[test]
+fn a_crash_in_the_middle_of_output_loses_and_repeats_no_line() {
+    let s = small_memory();
+    let body = "i=1; while [ $i -le 1500 ]; do echo n$i; i=$((i+1)); done; w a; \
+                while [ $i -le 21500 ]; do echo n$i; i=$((i+1)); done; w b; \
+                while [ $i -le 23000 ]; do echo n$i; i=$((i+1)); done; sleep 100";
+    let t = run(&s, &["sh", "-c", &script(&s, body)]);
+    let folder = s.root.join("state/dogr-backend/test/history").join(&t);
+    let first = bytes_of_lines(1, 1500);
+    wait_until_for("the checkpoint of the first pause", std::time::Duration::from_secs(8), || {
+        checkpoint(&folder).is_some_and(|c| c.holder_raw_offset == first)
+    });
+    let stale = checkpoint(&folder).unwrap();
+    // Many more lines are stored, and the core dies before the next checkpoint (which comes after 2 s of quiet).
+    // A batch of 4096 lines is written as soon as it is full, so the folder runs ahead of the checkpoint.
+    touch(&s, "a");
+    wait_until("the second batch", || text(&s, &t).contains("n21500"));
+    wait_until("lines on disk past the checkpoint", || lines_on_disk(&folder) > stale.committed_next_seq + 1000);
+    crash_core(&s);
+    assert_eq!(checkpoint(&folder).unwrap(), stale, "the core was killed after the next checkpoint: too slow");
+    // Output with no core running is kept by the holder.
+    touch(&s, "b");
+    wait_until_for("the third batch", std::time::Duration::from_secs(8), || text(&s, &t).contains("n23000"));
+    // The screen was replayed, so the read does not call itself complete; the lines are what this test is about.
+    assert_eq!(get(&s, &t)["screen"], "inexact");
+    let (after, _) = everything(&s, &t);
+    assert_eq!(numbers(&after), (1..=23000).collect::<Vec<_>>(), "each line once, in order");
+}
+
+// TEST target for runtime/rebuild.rs (`rebuild`: the epoch checkpoint after a rebuild from the whole tail)
+#[test]
+fn a_crash_with_no_checkpoint_leaves_one_that_a_second_crash_can_use() {
+    let s = small_memory();
+    let body = "i=1; while [ $i -le 1500 ]; do echo n$i; i=$((i+1)); done; w a; \
+                while [ $i -le 3000 ]; do echo n$i; i=$((i+1)); done; w b; sleep 100";
+    let t = run(&s, &["sh", "-c", &script(&s, body)]);
+    let folder = s.root.join("state/dogr-backend/test/history").join(&t);
+    wait_until("the first batch", || text(&s, &t).contains("n1500"));
+    crash_core(&s);
+    // No checkpoint (a build before checkpoints, or a failed write): the screen is rebuilt from the whole tail. The
+    // lines were still in the core's memory, so only what the 50 KB screen kept comes back.
+    std::fs::remove_file(folder.join("ckpt")).unwrap();
+    assert_eq!(get(&s, &t)["state"], "live");
+    let (one, _) = everything(&s, &t);
+    assert!(numbers(&one).ends_with(&[1500]));
+    wait_until_for("the checkpoint of the rebuilt run", std::time::Duration::from_secs(8), || {
+        checkpoint(&folder).is_some()
+    });
+    // The second crash rebuilds from that checkpoint, not from the whole tail again: what the first one left is
+    // neither cut away nor stored twice, and reads still start where they did.
+    crash_core(&s);
+    touch(&s, "a");
+    wait_until_for("the second batch", std::time::Duration::from_secs(8), || text(&s, &t).contains("n3000"));
+    let (two, _) = everything(&s, &t);
+    let want: Vec<u32> = numbers(&one).into_iter().chain(1501..=3000).collect();
+    assert_eq!(numbers(&two), want, "the lines of the first crash are still there, once");
+    touch(&s, "b");
+}

@@ -135,7 +135,7 @@ fn a_cut_hides_older_lines_from_reads() {
 
 /// What two screens must share for one to stand in for the other. A rebuilt screen holds only the scrollback that
 /// is not exported yet, so the text counts from the first unexported row and the cursor from the active screen.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct State {
     rows: Vec<String>,
     cursor_row: u32,
@@ -271,6 +271,140 @@ fn a_checkpoint_and_the_output_after_it_rebuild_what_the_live_run_has() {
         in_alt += taken.iter().filter(|(c, _, _)| c.alt_screen).count();
     }
     assert!(in_alt > 10, "too few checkpoints on the alternate screen: {in_alt}");
+}
+
+// Starting from a checkpoint after a crash: the folder cut back to it, the screen rebuilt, the output after it replayed.
+
+/// What a crash leaves of a live history: its segments, flushed to disk. The checkpoint file is not copied, the
+/// test holds the checkpoint it restores from.
+fn crash_copy(live: &Scratch) -> Scratch {
+    let copy = Scratch::new();
+    std::fs::create_dir_all(&copy.0).unwrap();
+    for entry in std::fs::read_dir(&live.0).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.file_name().to_string_lossy().starts_with("ckpt") {
+            std::fs::copy(entry.path(), copy.0.join(entry.file_name())).unwrap();
+        }
+    }
+    copy
+}
+
+/// What a core does after a crash with checkpoint `c`: cut the folder back to it, restore, replay `output`.
+///
+/// * `size` - the size of the holder's terminal.
+fn restart(live: &Scratch, c: &ckpt::Ckpt, size: (u16, u16), output: &[u8]) -> (Screen, Tap, Scratch) {
+    let copy = crash_copy(live);
+    crate::history::store::cut_dir_to(&copy.0, c.committed_next_seq).unwrap();
+    let history = Arc::new(History::open(&copy.0, Options::default()).unwrap());
+    assert_eq!(history.next_seq(), c.committed_next_seq);
+    let (mut screen, mut tap) = Tap::restore(history, c, 1 << 20, size.0, size.1).unwrap();
+    assert_eq!(screen.size(), size);
+    let mut relay = Relay::default();
+    tap.feed(&mut relay, &mut screen, output);
+    (screen, tap, copy)
+}
+
+fn no_gap(tap: &Tap) -> bool {
+    tap.history().read(0, usize::MAX).unwrap().iter().all(|l| l.flags & flags::GAP_BEFORE == 0)
+}
+
+#[test]
+fn a_run_restored_from_any_checkpoint_has_the_lines_and_the_screen_of_the_live_run() {
+    let raw = session();
+    for chunk in [7, 37, 512] {
+        let dir = Scratch::new();
+        let mut screen = Screen::new(20, 5, 1 << 20);
+        let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+        let mut relay = Relay::default();
+        let (mut taken, mut fed) = (Vec::new(), 0);
+        for (n, part) in raw.chunks(chunk).enumerate() {
+            tap.feed(&mut relay, &mut screen, part);
+            fed += part.len();
+            if n % 5 != 0 && fed < raw.len() {
+                continue;
+            }
+            tap.quiet(relay.held_len(), &screen);
+            taken.push(wait_for(&dir, (fed - relay.held_len()) as u64));
+            assert!(tap.history().wait(Duration::from_secs(5)));
+            let want = state(&screen, tap.live_row(&screen).filter(|_| !screen.alt_screen()));
+            // Every checkpoint so far, restored and replayed to here: the same screen, the same lines, none twice.
+            for c in &taken {
+                let (screen2, tap2, _copy) = restart(&dir, c, (20, 5), &raw[c.holder_raw_offset as usize..fed]);
+                let mut got = state(&screen2, tap2.live_row(&screen2).filter(|_| !screen2.alt_screen()));
+                let from = c.holder_raw_offset;
+                // The one thing a checkpoint does not rebuild: a program that enters the alternate screen with mode 47
+                // or 1047 and has not cleared it yet still sees what an earlier session left there (see storage.md).
+                // Until it clears, a run started on the primary screen shows it blank.
+                let mut want = want.clone();
+                if want.alt && !c.alt_screen {
+                    (got.rows, want.rows) = (Vec::new(), Vec::new());
+                }
+                assert_eq!(got, want, "chunk {chunk}, from offset {from}, to {fed}");
+                assert_eq!(texts(&tap2), texts(&tap), "chunk {chunk}, from offset {from}, to {fed}");
+                assert!(no_gap(&tap2), "chunk {chunk}, from offset {from}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_run_restored_after_a_resize_the_checkpoint_missed_reflows_with_its_mark() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(20, 5, 1 << 20);
+    let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+    let mut relay = Relay::default();
+    let before =
+        "history one\r\nhistory two\r\nhistory three\r\nhistory four\r\na line that wraps at twenty columns and more";
+    tap.feed(&mut relay, &mut screen, before.as_bytes());
+    tap.quiet(relay.held_len(), &screen);
+    let c = wait_for(&dir, before.len() as u64);
+    // The core dies right after the resize, before its own checkpoint is written: the holder is 12 wide now.
+    tap.resize(0, &mut screen, 12, 5);
+    let after = b" even longer\r\nnext\r\nand next\r\nlast\r\n\x1b[?1049hfull\x1b[?1049lback";
+    tap.feed(&mut relay, &mut screen, after);
+    assert!(tap.history().wait(Duration::from_secs(5)));
+    let want = state(&screen, tap.live_row(&screen));
+    let (screen2, mut tap2, copy) = restart(&dir, &c, (12, 5), after);
+    assert_eq!(state(&screen2, tap2.live_row(&screen2)), want);
+    assert_eq!(texts(&tap2), texts(&tap));
+    assert!(no_gap(&tap2));
+    // The restored run counts the holder's output on from the checkpoint, so its next checkpoint is true to it.
+    tap2.quiet(0, &screen2);
+    let next = wait_for(&copy, (before.len() + after.len()) as u64);
+    assert_eq!((next.cols, next.rows), (12, 5));
+}
+
+#[test]
+fn a_run_restored_inside_an_unpainted_alternate_screen_replays_into_the_alternate_screen() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(20, 5, 1 << 20);
+    let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+    let mut relay = Relay::default();
+    let before = "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\n\x1b[?1049h\x1b[2J\x1b[Hfull screen";
+    tap.feed(&mut relay, &mut screen, before.as_bytes());
+    // The resize inside the alternate screen leaves the checkpoint with the primary screen alone.
+    tap.resize(0, &mut screen, 30, 8);
+    tap.feed(&mut relay, &mut screen, b" and more");
+    tap.quiet(relay.held_len(), &screen);
+    let fed = before.len() + " and more".len();
+    let end = Instant::now() + Duration::from_secs(5);
+    let c = loop {
+        match ckpt::read(&dir.0).unwrap() {
+            Some(c) if c.holder_raw_offset == fed as u64 => break c,
+            _ => assert!(Instant::now() < end, "no checkpoint"),
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(c.alt_screen && !c.alt_painted);
+    // Painting that the program does on the alternate screen must not reach the history; leaving it must.
+    let after = b"\x1b[H more painting\x1b[2Jlast\x1b[?1049lseven\r\neight\r\n";
+    tap.feed(&mut relay, &mut screen, after);
+    assert!(tap.history().wait(Duration::from_secs(5)));
+    let want = state(&screen, tap.live_row(&screen));
+    let (screen2, tap2, _copy) = restart(&dir, &c, (30, 8), after);
+    assert_eq!(state(&screen2, tap2.live_row(&screen2)), want);
+    assert_eq!(texts(&tap2), texts(&tap));
+    assert!(no_gap(&tap2));
 }
 
 // Checkpoint cadence, cost and the cases that take none.

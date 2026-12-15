@@ -316,6 +316,44 @@ pub fn evict_dir_before(dir: &Path, seq: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Cut a folder nobody writes to back to `seq`: no line at or after it stays, and the next `Store::open` counts on
+/// from `seq`. Used by crash recovery, which replays the output from a checkpoint and so writes those lines again.
+///
+/// * `dir` - the terminal's history folder.
+/// * `seq` - the seq the next line gets. At or past the end this changes nothing, and neither does a `seq` below
+///   the oldest segment (that history is already evicted, there is nothing to cut back to).
+// TEST: history/tests.rs[a_folder_is_cut_back_to_a_seq_and_counts_on_from_there, a_cut_to_the_first_seq_of_the_only_segment_left_keeps_the_count]
+pub fn cut_dir_to(dir: &Path, seq: u64) -> io::Result<()> {
+    let starts = scan(dir)?;
+    if starts.first().is_none_or(|&first| seq < first) {
+        return Ok(());
+    }
+    for &start in starts.iter().rev() {
+        if start > seq {
+            for ext in ["idx", "text", "style"] {
+                remove_if_there(&path(dir, start, ext))?;
+            }
+            continue;
+        }
+        // The segment holding `seq` is kept even with no line left: `Store::open` drops an empty one and counts on
+        // from its start, which a folder with no segment at all could not (it would start again at 0).
+        match OpenOptions::new().read(true).write(true).open(path(dir, start, "idx")) {
+            Ok(idx) => {
+                let records = idx.metadata()?.len().saturating_sub(HEADER_LEN) / RECORD_LEN;
+                if idx.metadata()?.len() >= HEADER_LEN {
+                    idx.set_len(HEADER_LEN + records.min(seq - start) * RECORD_LEN)?;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        // The data files still hold the cut lines: trim them to what the index now points at.
+        cut_back(dir, start)?;
+        break;
+    }
+    Ok(())
+}
+
 /// Write one run of lines to the active segment; returns the `write_all` calls made.
 fn write_run(a: &mut Active, run: &[&Line]) -> io::Result<u64> {
     let too_big = || io::Error::new(io::ErrorKind::InvalidInput, "history segment offsets overflow u32");

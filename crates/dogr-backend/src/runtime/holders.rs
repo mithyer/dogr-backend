@@ -254,39 +254,7 @@ impl Core {
                 None
             };
             let exact = saved.is_some();
-            let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, self.history_bytes()));
-            screen.set_xtversion(&st.reg.terminals[&id].identity);
-            let replay_from =
-                if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
-            // A restored screen continues its history where the last run stopped, so its tail is stored as it
-            // replays. A rebuilt one replays into nothing: what it scrolls away may already be stored, so the
-            // history starts under it and says that lines may be missing.
-            let history = self.history(st, id, true);
-            let stored = history.as_ref().map_or(0, |h| h.next_seq());
-            let mut tap = history.clone().filter(|_| exact).and_then(|history| {
-                let start = if stored == 0 { Start::Origin } else { Start::Resume };
-                let mut tap = Tap::new(history, &mut screen, start, false).ok()?;
-                // The restored screen has been given the holder's output up to where the replay starts.
-                tap.set_raw_offset(h.raw_offset + replay_from as u64);
-                Some(tap)
-            });
-            // Through a relay, like live output, so requests the screen doesn't keep are seen.
-            let mut relay = Relay::default();
-            match tap.as_mut() {
-                Some(tap) => drop(tap.feed(&mut relay, &mut screen, &tail[replay_from..])),
-                None => drop(relay.feed(&mut screen, &tail[replay_from..])),
-            }
-            relay.flush(&mut screen);
-            if let Some(tap) = tap.as_mut() {
-                tap.run(&mut screen, b"");
-            } else if let Some(history) = history {
-                let start = if stored == 0 { Start::Origin } else { Start::Top };
-                tap = Tap::new(history, &mut screen, start, stored > 0 || h.raw_offset > 0).ok();
-                // The screen was rebuilt from the whole tail, so it has the holder's output up to its end.
-                if let Some(tap) = tap.as_mut() {
-                    tap.set_raw_offset(h.raw_offset + tail.len() as u64);
-                }
-            }
+            let Rebuilt { mut screen, relay, tap } = self.rebuild(st, h, &tail, saved);
             // After a handover the tail is new output nobody answered yet; after a
             // crash it was answered long ago and replies would be typed as garbage.
             let replies = Relay::take_responses(&mut screen);

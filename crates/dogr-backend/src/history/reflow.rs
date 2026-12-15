@@ -1,0 +1,146 @@
+//! Stored lines laid out as rows of a given width.
+//!
+//! The wrap rule is libghostty's (a wide character that does not fit in the last column moves to the next row, and
+//! graphemes are never split), so the rows come from a scratch terminal: each stored line is painted into it as the
+//! escape sequences that make the same cells, and its rows are read back. Doing it that way keeps a second table of
+//! character widths out of this crate, and a reader gets the rows its own terminal would have shown at that width.
+//! The design is in `docs/dogr-backend/api.md` 4.1 and 4.3.
+
+use super::{Stored, flags, line};
+use ghostty_vt::{
+    Cell, Color, STYLE_BLINK, STYLE_BOLD, STYLE_FAINT, STYLE_INVERSE, STYLE_INVISIBLE, STYLE_ITALIC, STYLE_OVERLINE,
+    STYLE_STRIKETHROUGH, STYLE_UNDERLINE_MASK, Style, Terminal,
+};
+
+/// The most memory the scratch terminal may use for rows that scrolled out of its screen: enough for a page of
+/// the longest lines, and nothing is allocated until rows exist.
+const SCRATCH_BYTES: usize = 1 << 30;
+
+/// One row of a stored line, as it looks at the width it was laid out for.
+#[derive(Clone, Debug)]
+pub struct VisualRow {
+    /// The line the row belongs to.
+    pub seq: u64,
+    /// Which row of that line this is, counted from 0 at this width.
+    pub sub_wrap: u32,
+    /// The line goes on in the next row.
+    pub wrapped_next: bool,
+    /// The row's cells: a wide character is its cell and a spacer after it. A row that ends its line stops at its
+    /// last written cell, so an empty line has none.
+    pub cells: Vec<Cell>,
+}
+
+/// Lay out stored lines at a width.
+///
+/// * `lines` - the lines, in the order they should appear.
+/// * `cols` - the width in columns (at least 1).
+///
+/// Returns the rows of all the lines, in order: a line with no text is one empty row.
+// TEST: history/reflow/tests.rs
+pub fn reflow(lines: &[Stored], cols: u16) -> Vec<VisualRow> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut screen = Terminal::new(cols, 24, SCRATCH_BYTES);
+    let mut bytes = Vec::new();
+    for l in lines {
+        paint(&mut bytes, l);
+        // A line ends with a hard newline, so the next one starts a row of its own (a line that fills the last
+        // column wraps only when more text follows it).
+        bytes.extend_from_slice(b"\r\n");
+    }
+    screen.write(&bytes);
+    let mut out = Vec::new();
+    let mut y = 0;
+    // The line ends at the first row that does not wrap into the next one.
+    for l in lines {
+        let mut sub_wrap = 0;
+        loop {
+            let Some(row) = screen.read_row(y) else { return out };
+            y += 1;
+            let more = row.wrap;
+            out.push(VisualRow { seq: l.seq, sub_wrap, wrapped_next: more, cells: row.cells });
+            sub_wrap += 1;
+            if !more {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Write the escape sequences that paint one stored line, without its newline.
+///
+/// * `out` - where they go.
+/// * `line` - the line; one whose style blob cannot be read is painted as plain text.
+fn paint(out: &mut Vec<u8>, line: &Stored) {
+    let decoded = line::decode(&line.style, &line.text, line.flags & flags::HAS_WIDE != 0);
+    let (start, mut at, mut styled) = (out.len(), 0, decoded.is_some());
+    for run in decoded.iter().flat_map(|d| &d.runs) {
+        // Cut where the run says; a run that does not land on a character is a corrupt blob: start over as plain.
+        let Some(text) = line.text.get(at..at + run.bytes) else {
+            out.truncate(start);
+            styled = false;
+            break;
+        };
+        at += run.bytes;
+        sgr(out, &run.style);
+        if let Some(uri) = &run.link {
+            out.extend_from_slice(b"\x1b]8;;");
+            out.extend(uri.bytes().filter(|b| *b >= 0x20 && *b != 0x7f));
+            out.push(0x07);
+        }
+        text_of(out, text);
+        if run.link.is_some() {
+            out.extend_from_slice(b"\x1b]8;;\x07");
+        }
+    }
+    if !styled {
+        text_of(out, &line.text);
+    }
+    out.extend_from_slice(b"\x1b[0m");
+}
+
+/// Text as the terminal should get it: a control character, which a cell never holds, becomes a space.
+fn text_of(out: &mut Vec<u8>, text: &str) {
+    for c in text.chars() {
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(if c.is_control() { " " } else { c.encode_utf8(&mut buf) }.as_bytes());
+    }
+}
+
+/// Write the SGR sequence that makes `style` the current one, whatever was current before.
+fn sgr(out: &mut Vec<u8>, style: &Style) {
+    out.extend_from_slice(b"\x1b[0");
+    let bits = [
+        (STYLE_BOLD, "1"),
+        (STYLE_FAINT, "2"),
+        (STYLE_ITALIC, "3"),
+        (STYLE_BLINK, "5"),
+        (STYLE_INVERSE, "7"),
+        (STYLE_INVISIBLE, "8"),
+        (STYLE_STRIKETHROUGH, "9"),
+        (STYLE_OVERLINE, "53"),
+    ];
+    for (bit, code) in bits {
+        if style.flags & bit != 0 {
+            out.extend_from_slice(format!(";{code}").as_bytes());
+        }
+    }
+    // Underline kinds are numbered as in `4:n`: 1 single, 2 double, 3 curly, 4 dotted, 5 dashed.
+    let underline = (style.flags & STYLE_UNDERLINE_MASK) >> 8;
+    if underline != 0 {
+        out.extend_from_slice(format!(";4:{underline}").as_bytes());
+    }
+    for (lead, color) in [(38, style.fg), (48, style.bg), (58, style.underline_color)] {
+        match color {
+            Color::None => {}
+            Color::Palette(i) => out.extend_from_slice(format!(";{lead};5;{i}").as_bytes()),
+            Color::Rgb(r, g, b) => out.extend_from_slice(format!(";{lead};2;{r};{g};{b}").as_bytes()),
+        }
+    }
+    out.push(b'm');
+}
+
+#[cfg(test)]
+mod tests;

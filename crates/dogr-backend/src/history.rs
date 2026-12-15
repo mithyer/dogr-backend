@@ -10,6 +10,7 @@ pub mod extract;
 pub mod limits;
 pub mod line;
 pub mod recover;
+pub mod reflow;
 pub(crate) mod store;
 pub mod tap;
 
@@ -59,7 +60,7 @@ pub struct Line {
     pub flags: u16,
 }
 
-/// A line read back from disk or from the buffer (text only).
+/// A line read back from disk or from the buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stored {
     /// Position in the terminal's history, counted from the first line ever stored.
@@ -68,6 +69,8 @@ pub struct Stored {
     pub flags: u16,
     pub display_cols: u32,
     pub text: String,
+    /// The line's style blob as `line::encode` made it; empty for a line of plain default cells.
+    pub style: Vec<u8>,
 }
 
 #[cfg(test)]

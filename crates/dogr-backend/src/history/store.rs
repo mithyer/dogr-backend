@@ -520,15 +520,22 @@ fn read_segment(dir: &Path, seg: u64, lo: u64, hi: u64) -> io::Result<Vec<Stored
     let mut file = File::open(path(dir, seg, "text"))?;
     file.seek(SeekFrom::Start(u64::from(first.text_off)))?;
     file.read_exact(&mut text)?;
+    // The style blobs are contiguous too. A missing `.style` file is an error like a missing `.text`.
+    let mut style = vec![0u8; (last.ends().1 - u64::from(first.style_off)) as usize];
+    let mut file = File::open(path(dir, seg, "style"))?;
+    file.seek(SeekFrom::Start(u64::from(first.style_off)))?;
+    file.read_exact(&mut style)?;
     let mut out = Vec::with_capacity(records.len());
     for (n, r) in records.iter().enumerate() {
         let at = (r.text_off - first.text_off) as usize;
         let line = &text[at..at + r.text_len as usize - 1];
+        let sat = (r.style_off - first.style_off) as usize;
         out.push(Stored {
             seq: lo + n as u64,
             flags: r.flags,
             display_cols: r.display_cols,
             text: String::from_utf8_lossy(line).into_owned(),
+            style: style[sat..sat + r.style_len as usize].to_vec(),
         });
     }
     Ok(out)

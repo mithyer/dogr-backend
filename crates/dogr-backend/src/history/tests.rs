@@ -164,6 +164,21 @@ fn a_reader_sees_every_line_once_across_disk_and_buffer() {
 }
 
 #[test]
+fn a_read_carries_each_lines_style_bytes_from_disk_and_from_the_buffer() {
+    let scratch = Scratch::new();
+    let history = History::open(&scratch.dir(), Options::default()).unwrap();
+    let styled = |text: &str, style: &[u8]| Line { style: style.to_vec(), ..line(text) };
+    history.push(styled("plain", b""));
+    history.push(styled("red", b"R1"));
+    assert!(history.wait(Duration::from_secs(5)));
+    history.push(styled("blue", b"B22"));
+    history.push(styled("plain again", b""));
+    let got = history.read(0, 10).unwrap();
+    let styles: Vec<&[u8]> = got.iter().map(|l| l.style.as_slice()).collect();
+    assert_eq!(styles, [&b""[..], b"R1", b"B22", b""], "lines 0-1 come from disk, 2-3 from memory");
+}
+
+#[test]
 fn a_full_batch_reaches_disk_without_a_flush_call() {
     let scratch = Scratch::new();
     let history = History::open(&scratch.dir(), Options::default()).unwrap();

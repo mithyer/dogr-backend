@@ -76,7 +76,7 @@ mod tests {
     use super::*;
 
     fn stored(seq: u64, text: &str, flags: u16) -> Stored {
-        Stored { seq, flags, display_cols: 80, text: text.into() }
+        Stored { seq, flags, display_cols: 80, text: text.into(), style: Vec::new() }
     }
 
     #[test]

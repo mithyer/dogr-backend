@@ -357,6 +357,7 @@ impl History {
                             flags: l.flags,
                             display_cols: l.display_cols,
                             text: String::from_utf8_lossy(&l.text).into_owned(),
+                            style: l.style.clone(),
                         });
                     }
                 }

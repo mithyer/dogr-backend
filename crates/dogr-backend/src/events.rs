@@ -5,7 +5,7 @@ use crate::runtime::{Core, State};
 use crate::terminals::Terminal;
 use crate::wire::Conn;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
@@ -17,6 +17,8 @@ pub const PLAIN_QUEUE: usize = 1024;
 pub struct Events {
     pub seq: u64,
     pub(crate) subs: Vec<Sub>,
+    /// The bounds `(base_seq, live_start_seq)` of each open history as `announce_histories` last saw them.
+    history_seen: HashMap<u32, (u64, u64)>,
 }
 
 #[derive(Clone, Default)]
@@ -33,6 +35,8 @@ pub struct Filter {
     /// A core that dialed in: only what is here. What it hears from us it
     /// passes on, so two machines that added each other would echo forever.
     pub here_only: bool,
+    /// Also hears the `history` event of the terminals it selected (`announce_histories`).
+    pub history: bool,
 }
 
 impl Filter {
@@ -66,6 +70,13 @@ impl Filter {
         !self.docs.is_empty() || self.all_terminals()
     }
 
+    /// Whether this subscriber hears the `history` event of the terminal `record`: it asked for them, wants terminal
+    /// facts at all, and selected this terminal.
+    // TEST: events.rs[tests::history_events_are_heard_only_by_a_subscriber_that_asked_and_selected_the_terminal]
+    fn wants_history(&self, record: &Value) -> bool {
+        self.history && self.wants_terminals() && self.matches(record)
+    }
+
     /// Whether it wants terminal facts at all. Naming anything narrows, as it does
     /// in every other dimension of this filter, so naming documents and no terminal
     /// asks for documents alone; naming both asks for both.
@@ -80,6 +91,10 @@ pub(crate) enum Target<'a> {
     Terminal {
         record: &'a Value,
         was: Option<&'a Value>,
+    },
+    /// A terminal's stored lines moved: only a subscriber that asked for these hears it.
+    History {
+        record: &'a Value,
     },
     /// A document fact concerns a name, not a terminal: `record` is `Null`.
     Doc {
@@ -204,6 +219,7 @@ impl Core {
                     sub.filter.wants_terminals() && was.is_some_and(|w| sub.filter.matches(w)),
                     (was.is_some() && sub.filter.wants_terminals() && sub.filter.matches(record)).then_some(record),
                 ),
+                Target::History { record } => (sub.filter.wants_history(record), false, None),
                 Target::Doc { name } => (sub.filter.wants_doc(name), false, None),
             };
             if !now && !before {
@@ -239,6 +255,36 @@ impl Core {
         });
         st.events.subs = subs;
         self.changed.notify_waiters();
+    }
+
+    /// Tell the subscribers that asked for them (`history: true`) which terminals' stored lines moved since the last
+    /// look: one `history` event `{base_seq, live_start_seq}` for each, to those that selected it. The bounds do not
+    /// depend on a width. Called on a fixed beat (`runtime/histories.rs`), which is what keeps it to a few events a
+    /// second however fast a terminal prints; a viewer that gets one asks `terminal.history.metrics` again.
+    ///
+    /// Every open history is looked at each time, listeners or not, so there is always something to compare with:
+    /// a viewer reads its bounds after subscribing, and anything later than that read is later than the last look.
+    /// A history seen for the first time (a new terminal, or one opened again) counts as moved.
+    ///
+    /// * `st` - the core state, which keeps the open histories and the subscribers.
+    // TEST: tests/history_events.rs[a_history_subscriber_hears_the_lines_move_a_few_times_a_second_and_nobody_else_does]
+    pub fn announce_histories(&self, st: &mut State) {
+        let bounds: Vec<(u32, (u64, u64))> =
+            st.histories.iter().map(|(&id, h)| (id, (h.visible_from(), h.next_seq()))).collect();
+        st.events.history_seen.retain(|id, _| st.histories.contains_key(id));
+        for (id, now) in bounds {
+            if st.events.history_seen.insert(id, now) == Some(now) {
+                continue;
+            }
+            let Some(record) = st.reg.terminals.get(&id).map(record) else { continue };
+            // Nobody to tell: no event, so no number from the global sequence is spent.
+            if !st.events.subs.iter().any(|sub| sub.filter.wants_history(&record)) {
+                continue;
+            }
+            let data = json!({"base_seq": now.0, "live_start_seq": now.1});
+            let params = json!({"type": "history", "terminal": crate::terminals::address(id), "data": data});
+            self.deliver_event(st, params, Target::History { record: &record });
+        }
     }
 
     /// A machine lost changes: document readers must refetch, with our sequence,
@@ -332,5 +378,16 @@ mod tests {
         assert!(filter(&[], None).wants_documents());
         assert!(!filter(&[], Some("t7")).wants_documents());
         assert!(filter(&["app"], Some("t7")).wants_documents());
+    }
+
+    #[test]
+    fn history_events_are_heard_only_by_a_subscriber_that_asked_and_selected_the_terminal() {
+        let record = serde_json::json!({"address": "t7", "labels": {}});
+        let asked = |f: Filter| Filter { history: true, ..f };
+        assert!(!filter(&[], None).wants_history(&record), "nobody hears them without asking");
+        assert!(asked(filter(&[], None)).wants_history(&record), "no selection is every terminal");
+        assert!(asked(filter(&[], Some("t7"))).wants_history(&record));
+        assert!(!asked(filter(&[], Some("t8"))).wants_history(&record), "another terminal");
+        assert!(!asked(filter(&["app"], None)).wants_history(&record), "naming documents alone asks for those alone");
     }
 }

@@ -5971,6 +5971,16 @@
           }
         },
         {
+          "description": "Also hear `history` events about the selected terminals: their stored lines moved, so a viewer paging\nthrough them asks `terminal.history.metrics` again. At most 4 a second for each terminal, and only about\na terminal here (one on another machine is asked about by polling). Without it no `history` event is\never sent: a plain subscriber that fell behind would otherwise be reset by them.",
+          "name": "history",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Also hear `history` events about the selected terminals: their stored lines moved, so a viewer paging\nthrough them asks `terminal.history.metrics` again. At most 4 a second for each terminal, and only about\na terminal here (one on another machine is asked about by polling). Without it no `history` event is\never sent: a plain subscriber that fell behind would otherwise be reset by them.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Only terminals carrying all of these labels (repeatable).",
           "name": "labels",
           "required": false,

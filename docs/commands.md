@@ -117,6 +117,7 @@ Options:
       --children-of <CHILDREN_OF>  Only children of this terminal
       --label <K=V>                Only terminals carrying all of these labels (repeatable)
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
+      --history                    Also hear `history` events about the selected terminals: their stored lines moved, so a viewer paging through them asks `terminal.history.metrics` again. At most 4 a second for each terminal, and only about a terminal here (one on another machine is asked about by polling). Without it no `history` event is ever sent: a plain subscriber that fell behind would otherwise be reset by them
   -h, --help                       Print help
 ```
 

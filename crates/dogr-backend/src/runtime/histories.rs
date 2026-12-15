@@ -23,6 +23,10 @@ const QUIET: Duration = Duration::from_secs(2);
 /// How often that is looked at: a pause is noticed within this long after `QUIET`.
 const QUIET_CHECK: Duration = Duration::from_millis(500);
 
+/// How often the stored lines of every open history are looked at for `history` events: a subscriber hears at most
+/// four a second about a terminal, however fast it prints.
+const HISTORY_NEWS: Duration = Duration::from_millis(250);
+
 /// Let go of the history of every finished terminal that nobody is using the counts of. A metrics call leaves a
 /// finished terminal's history open (`api/history.rs`), because the counts and a pass that is still building live in
 /// it; this closes it once the viewer has not asked for a while. A live terminal's history is never closed here.
@@ -168,6 +172,19 @@ impl Core {
             tick.tick().await;
             let core = self.clone();
             let _ = tokio::task::spawn_blocking(move || core.trim_histories()).await;
+        }
+    }
+
+    /// Run for the life of the core: tell the subscribers that asked for them when the stored lines of a terminal moved
+    /// (`Core::announce_histories`). A tick that came late is not made up for, or two events would follow each other
+    /// closer than the beat.
+    // TEST: tests/history_events.rs[a_history_subscriber_hears_the_lines_move_a_few_times_a_second_and_nobody_else_does]
+    pub(crate) async fn announce_histories_often(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(HISTORY_NEWS);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            self.announce_histories(&mut self.lock());
         }
     }
 

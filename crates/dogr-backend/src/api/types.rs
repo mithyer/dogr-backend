@@ -546,6 +546,13 @@ pub struct SubscribeParams {
     #[arg(long = "doc", value_name = "NAME")]
     #[serde(default)]
     pub docs: Vec<String>,
+    /// Also hear `history` events about the selected terminals: their stored lines moved, so a viewer paging
+    /// through them asks `terminal.history.metrics` again. At most 4 a second for each terminal, and only about
+    /// a terminal here (one on another machine is asked about by polling). Without it no `history` event is
+    /// ever sent: a plain subscriber that fell behind would otherwise be reset by them.
+    #[arg(long)]
+    #[serde(default)]
+    pub history: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

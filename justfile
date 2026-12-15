@@ -66,13 +66,23 @@ install:
 pre-release: check docs-check
     #!/usr/bin/env bash
     set -euo pipefail
-    last=$(git describe --tags --abbrev=0 --match 'v*')
-    echo; echo "Since $last:"; git log --oneline "$last"..HEAD
-    echo
-    if git diff --quiet "$last"..HEAD -- crates/dogr-backend/src/SKILL.md; then
-      echo "review: the agent manual (dgrn --skill, crates/dogr-backend/src/SKILL.md) is unchanged since $last. Does it still match the changes above?"
+    # The last release of this program: older tags are the herdr-core program it was forked from (other binary,
+    # other manual), so a tag counts only when its tree has crates/dogr-backend.
+    last=""
+    for t in $(git tag --merged HEAD --list 'v*' --sort=-v:refname); do
+      if git cat-file -e "$t:crates/dogr-backend" 2>/dev/null; then last=$t; break; fi
+    done
+    if [ -z "$last" ]; then
+      echo; echo "No release of dogr-backend yet: nothing to compare with, so read the whole of it."
+      echo "review: the agent manual (dgrn --skill, crates/dogr-backend/src/SKILL.md) is new. Read it once."
     else
-      echo "review: the agent manual (dgrn --skill) changed since $last. Read it once more."
+      echo; echo "Since $last:"; git log --oneline "$last"..HEAD
+      echo
+      if git diff --quiet "$last"..HEAD -- crates/dogr-backend/src/SKILL.md; then
+        echo "review: the agent manual (dgrn --skill, crates/dogr-backend/src/SKILL.md) is unchanged since $last. Does it still match the changes above?"
+      else
+        echo "review: the agent manual (dgrn --skill) changed since $last. Read it once more."
+      fi
     fi
     echo "review: README.md and docs/ describe the changes above."
     echo "review: skills/dogr-backend/SKILL.md only says when to use dgrn; change it only if that changed."

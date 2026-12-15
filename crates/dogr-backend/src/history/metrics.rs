@@ -14,6 +14,8 @@
 //! The design is in `docs/dogr-backend/api.md` 4.3.
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod fixture;
 pub mod index;
 mod pass;

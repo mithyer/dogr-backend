@@ -153,7 +153,12 @@ jobs:
       - name: The last release
         id: last
         run: |
-          tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          # Only a release of this program counts: the `v0.1.x` tags that came with the fork are the old herdr-core,
+          # a different program (other binary, other sockets and data) that cannot be updated into this one.
+          tag=
+          for t in $(git tag --merged HEAD --list 'v*' --sort=-v:refname); do
+            if git cat-file -e "$t:crates/dogr-backend" 2>/dev/null; then tag=$t; break; fi
+          done
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           [ -n "$tag" ] && echo "sha=$(git rev-parse --short "$tag")" >> "$GITHUB_OUTPUT" || true
           # Releases before 0.2 built Ghostty for the building CPU: a copy

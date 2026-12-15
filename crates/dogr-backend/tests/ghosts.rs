@@ -181,7 +181,16 @@ else:
 #[test]
 fn detached_programs_survive_a_normal_exit() {
     let s = Session::new();
-    let script = format!("{} {} sleep 0.3", stubborn(&s, "same", false), stubborn(&s, "detached", true));
+    // The terminal must end after both programs have started and told their pids: a program that is still starting
+    // when the terminal hangs up dies of the hangup before it can ignore it, which a loaded machine makes likely.
+    let (same, detached) = (s.root.join("same"), s.root.join("detached"));
+    let script = format!(
+        "{} {} while [ ! -s {} ] || [ ! -s {} ]; do sleep 0.05; done; sleep 0.3",
+        stubborn(&s, "same", false),
+        stubborn(&s, "detached", true),
+        same.display(),
+        detached.display()
+    );
     let t = run(&s, &script);
     let pids = started(&s, &["same", "detached"]);
     let survivors = Survivors(pids);

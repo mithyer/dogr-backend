@@ -71,3 +71,24 @@ fn a_malformed_style_blob_is_refused() {
     assert!(decode(&[9, 9, 9], "abc", false).is_none());
     assert!(decode(&[1], "abc", false).is_none());
 }
+
+#[test]
+fn the_width_bitmap_is_found_without_decoding_the_blob() {
+    // Styles, a link and several runs come before the bitmap, so the skip has to know every section's layout.
+    let line = encode(&rows_of(
+        40,
+        "\x1b[31mred\x1b[0m 世界 \x1b]8;;http://x.test/\x07ln\x1b]8;;\x07\x1b[1;4:3;58;5;9;48;2;1;2;3mB\x1b[0m",
+        0,
+        1,
+    ));
+    let d = decode(&line.style, text(&line), true).unwrap();
+    let (entries, bits) = wide_entries(&line.style).unwrap();
+    assert_eq!(entries, d.wide.len());
+    assert!((0..entries).all(|i| (bits[i / 8] >> (i % 8) & 1 == 1) == d.wide[i]));
+    // Cut anywhere, or with something left over, it is refused.
+    for cut in 0..line.style.len() {
+        assert!(wide_entries(&line.style[..cut]).is_none(), "cut at {cut}");
+    }
+    assert!(wide_entries(&[line.style.clone(), vec![0]].concat()).is_none());
+    assert!(wide_entries(&[]).is_none());
+}

@@ -192,6 +192,40 @@ pub fn decode(style: &[u8], text: &str, has_wide: bool) -> Option<Decoded> {
     at.0.is_empty().then_some(Decoded { runs, wide })
 }
 
+/// Find the width bitmap of a line with wide cells, without decoding its styles and runs.
+///
+/// * `style` - the blob of a line whose flags say `HAS_WIDE`.
+///
+/// Returns the number of cell entries and the bitmap (one bit per entry, LSB first, `1` for a 2-column one), or `None`
+/// when the blob is malformed (or has no bitmap).
+// TEST: history/line/tests.rs[the_width_bitmap_is_found_without_decoding_the_blob]
+pub fn wide_entries(style: &[u8]) -> Option<(usize, &[u8])> {
+    let mut at = Reader(style);
+    // Each section is skipped by its own layout (see the module doc); a count never allocates, only reads.
+    for _ in 0..at.varint()? {
+        at.take(2)?;
+        for _ in 0..3 {
+            let color_bytes = match at.byte()? {
+                0 => 0,
+                1 => 1,
+                2 => 3,
+                _ => return None,
+            };
+            at.take(color_bytes)?;
+        }
+    }
+    for _ in 0..at.varint()? {
+        let len = at.varint()?;
+        at.take(len)?;
+    }
+    for _ in 0..at.varint()? {
+        (at.varint()?, at.varint()?, at.varint()?);
+    }
+    let entries = at.varint()?;
+    let bits = at.take(entries.div_ceil(8))?;
+    at.0.is_empty().then_some((entries, bits))
+}
+
 fn put(out: &mut Vec<u8>, mut n: usize) {
     while n >= 0x80 {
         out.push(n as u8 & 0x7f | 0x80);

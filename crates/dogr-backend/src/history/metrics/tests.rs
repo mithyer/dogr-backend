@@ -1,21 +1,8 @@
+use super::fixture::{Scratch, filled, mixed, push, small, stored, until};
 use super::*;
-use crate::history::{Stored, flags, line, reflow::reflow};
-use ghostty_vt::Terminal;
-
-/// The stored form of `text` (one logical line), made the way the extractor makes it: painted into a terminal wide
-/// enough to hold it in one row and encoded.
-fn stored(seq: u64, text: &str) -> Stored {
-    let mut screen = Terminal::new(500, 4, 1 << 20);
-    screen.write(text.as_bytes());
-    let l = line::encode(&[screen.read_row(0).unwrap()]);
-    Stored {
-        seq,
-        flags: l.flags,
-        display_cols: l.display_cols,
-        text: String::from_utf8(l.text).unwrap(),
-        style: l.style,
-    }
-}
+use crate::history::{Options, reflow::reflow};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// `height` of a stored line, reading its bitmap the way the index will.
 fn rows_of(line: &Stored, cols: u16) -> u32 {
@@ -104,4 +91,212 @@ fn a_wide_character_that_does_not_fit_leaves_its_row_a_column_short() {
     let bits = [0b0001_1111u8];
     assert_eq!(height(10, Some((5, &bits)), 5), 3);
     assert_eq!(height(10, Some((5, &bits)), 10), 1);
+}
+
+/// Options whose passes take a while and give up soon, and whose indexes are cached in `cache`.
+fn slow(cache: Arc<IndexCache>, pause_ms: u64, idle_ms: u64) -> Options {
+    let metrics = Config { cache, idle: Duration::from_millis(idle_ms), pause: Duration::from_millis(pause_ms) };
+    Options { metrics, ..small() }
+}
+
+/// Ask until the width is counted.
+fn ready(history: &Arc<History>, cols: u16) -> Layout {
+    match history.metrics().ask(history, cols, Duration::from_secs(20)) {
+        Answer::Ready(layout) => layout,
+        Answer::Building(p) => panic!("still building at {cols} columns, {p}"),
+        Answer::Failed => panic!("failed at {cols} columns"),
+    }
+}
+
+/// Compare a layout with the rows the scratch terminal gives for the same lines.
+fn assert_matches_reflow(history: &History, layout: &Layout, lines: &[Stored], cols: u16) {
+    let rows = reflow(lines, cols);
+    let first = lines[0].seq;
+    assert_eq!(layout.total(history).unwrap(), rows.len() as u64, "total at {cols}");
+    let last = lines.last().unwrap().seq;
+    // Places around block edges, the head, the tail and the ends.
+    for seq in [first, first + 1, 1023, 1024, 1025, 2047, 2048, 3000, 3071, 3072, last - 1, last] {
+        let Some(want) = rows.iter().position(|r| r.seq == seq && r.sub_wrap == 0) else { continue };
+        assert_eq!(layout.row_of(history, seq).unwrap(), want as u64, "row of line {seq} at {cols}");
+    }
+    for row in (0..rows.len()).step_by(37).chain([rows.len() - 1]) {
+        let want = Some((rows[row].seq, rows[row].sub_wrap));
+        assert_eq!(layout.locate(history, row as u64).unwrap(), want, "row {row} at {cols}");
+    }
+    assert_eq!(layout.locate(history, rows.len() as u64).unwrap(), None);
+    assert_eq!(layout.row_of(history, last + 1).unwrap(), rows.len() as u64, "the row after the last line");
+}
+
+#[test]
+fn the_layout_totals_and_places_match_a_full_reflow() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, small(), 3500, mixed);
+    let lines = history.read(0, 3500).unwrap();
+    for cols in [2u16, 3, 5, 9, 40, 80] {
+        assert_matches_reflow(&history, &ready(&history, cols), &lines, cols);
+    }
+}
+
+#[test]
+fn lines_before_a_cut_are_not_counted_and_row_zero_is_the_first_line_after_it() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, small(), 1500, mixed);
+    history.cut();
+    push(&history, (1500..4000).map(mixed));
+    // The cut is in the middle of a block, so the head is counted from the lines.
+    let lines = history.read(1500, 2500).unwrap();
+    let layout = ready(&history, 7);
+    assert_matches_reflow(&history, &layout, &lines, 7);
+    assert_eq!(layout.row_of(&history, 1500).unwrap(), 0);
+    assert_eq!(layout.locate(&history, 0).unwrap(), Some((1500, 0)));
+}
+
+#[test]
+fn lines_evicted_from_disk_drop_out_of_a_width_that_was_counted() {
+    let scratch = Scratch::new();
+    let opts = Options { disk_bytes: 120_000, ..small() };
+    let history = filled(&scratch, opts, 3000, mixed);
+    let before = ready(&history, 5);
+    push(&history, (3000..12000).map(mixed));
+    until("the oldest segments to go", || history.visible_from() > 3000);
+    let base = history.visible_from();
+    let lines = history.read(base, (history.next_seq() - base) as usize).unwrap();
+    let after = ready(&history, 5);
+    assert!(after.first > before.first, "blocks below the new base are dropped");
+    assert_matches_reflow(&history, &after, &lines, 5);
+}
+
+#[test]
+fn a_width_is_counted_once_and_extended_as_lines_arrive() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, small(), 3000, mixed);
+    let first = ready(&history, 6);
+    assert_eq!(first.cum.len(), 2, "two whole blocks, and the rest is the tail");
+    push(&history, (3000..5000).map(mixed));
+    let more = ready(&history, 6);
+    assert_eq!(more.cum.len(), 4);
+    assert_eq!(more.cum[..2], first.cum[..], "a block that is counted is never counted again");
+    assert_matches_reflow(&history, &more, &history.read(0, 5000).unwrap(), 6);
+}
+
+#[test]
+fn a_slow_pass_answers_building_with_its_progress_and_goes_on() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, slow(IndexCache::new(INDEX_BYTES), 40, 5000), 6_200, mixed);
+    let Answer::Building(progress) = history.metrics().ask(&history, 8, Duration::from_millis(100)) else {
+        panic!("a pass that waits 40 ms per block cannot be done in 100 ms")
+    };
+    assert!(progress > 0.0 && progress < 1.0, "{progress}");
+    assert_eq!(history.metrics().running(), 1);
+    // Asking again goes on from what is counted instead of starting over, and ends with the same answer.
+    assert_matches_reflow(&history, &ready(&history, 8), &history.read(0, 6_200).unwrap(), 8);
+    until("the pass to stop once caught up", || history.metrics().running() == 0);
+}
+
+#[test]
+fn a_dragged_window_leaves_at_most_four_passes_and_none_once_nobody_asks() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, slow(IndexCache::new(INDEX_BYTES), 20, 300), 20_000, mixed);
+    for cols in 2..=21 {
+        history.metrics().ask(&history, cols, Duration::ZERO);
+    }
+    // A pass that was told to stop does so at its next block.
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(history.metrics().running() <= MAX_PASSES, "{} passes", history.metrics().running());
+    assert!(history.metrics().running() > 0);
+    until("every pass to give up", || history.metrics().running() == 0);
+}
+
+#[test]
+fn a_pass_nobody_asks_about_any_more_stops_with_what_it_has_counted() {
+    let scratch = Scratch::new();
+    // 10 blocks at 40 ms each would take 0.4 s; nobody asks again after the first time.
+    let history = filled(&scratch, slow(IndexCache::new(INDEX_BYTES), 40, 100), 10_500, mixed);
+    assert!(matches!(history.metrics().ask(&history, 6, Duration::ZERO), Answer::Building(_)));
+    until("the pass to give up", || history.metrics().running() == 0);
+    let counted = history.metrics().widths.lock().unwrap()[0].lock().cum.len();
+    assert!(counted > 0 && counted < 10, "{counted} of 10 blocks counted");
+    // What it counted is kept: the next ask goes on from it and agrees with a full reflow.
+    assert_matches_reflow(&history, &ready(&history, 6), &history.read(0, 10_500).unwrap(), 6);
+}
+
+#[test]
+fn closing_a_history_drops_its_indexes_even_when_no_pass_is_running() {
+    let scratch = Scratch::new();
+    let cache = IndexCache::new(INDEX_BYTES);
+    let history = filled(&scratch, slow(cache.clone(), 0, 5000), 3000, mixed);
+    ready(&history, 5);
+    until("the pass to end", || history.metrics().running() == 0);
+    assert!(cache.used() > 0);
+    history.discard();
+    assert_eq!(cache.used(), 0);
+}
+
+#[test]
+fn closing_a_history_stops_its_passes_and_drops_its_indexes() {
+    let scratch = Scratch::new();
+    let cache = IndexCache::new(INDEX_BYTES);
+    let history = filled(&scratch, slow(cache.clone(), 20, 5000), 12_500, mixed);
+    history.metrics().ask(&history, 5, Duration::from_millis(60));
+    assert!(cache.used() > 0);
+    history.discard();
+    until("the pass to stop", || history.metrics().running() == 0);
+    until("the indexes to go", || cache.used() == 0);
+}
+
+#[test]
+fn indexes_are_evicted_past_the_budget_and_built_again_when_a_pass_comes_back() {
+    // What the indexes of the whole history take when nothing is evicted.
+    let roomy = IndexCache::new(INDEX_BYTES);
+    let scratch = Scratch::new();
+    let history = filled(&scratch, slow(roomy.clone(), 0, 5000), 6000, mixed);
+    ready(&history, 5);
+    let (full, segments) = (roomy.used(), history.disk_view().starts.len());
+    assert!(segments > 4, "{segments} segments");
+    drop(history);
+
+    let cache = IndexCache::new(full / 10);
+    let scratch = Scratch::new();
+    let history = filled(&scratch, slow(cache.clone(), 0, 5000), 6000, mixed);
+    let lines = history.read(0, 6000).unwrap();
+    // The answer is the same, and the cache kept to its budget plus the segment in use.
+    assert_matches_reflow(&history, &ready(&history, 5), &lines, 5);
+    assert!(cache.used() < full / 2, "{} of {full} bytes cached", cache.used());
+    // The first segments were evicted, so another width builds them again.
+    assert_matches_reflow(&history, &ready(&history, 9), &lines, 9);
+    assert!(cache.used() < full / 2, "{} of {full} bytes cached", cache.used());
+}
+
+#[test]
+fn blocks_below_the_base_are_dropped_and_the_totals_move_with_it() {
+    let mut w = Width {
+        cols: 5,
+        first: 2,
+        cum: Arc::new(vec![10, 25, 30, 41]),
+        running: false,
+        cancel: false,
+        failed: false,
+        closed: false,
+        asked: Instant::now(),
+    };
+    w.rebase(2 * BLOCK);
+    assert_eq!((w.first, w.cum.len()), (2, 4), "a base on a block edge drops nothing");
+    w.rebase(3 * BLOCK + 1);
+    assert_eq!((w.first, &w.cum[..]), (4, &[5, 16][..]), "two blocks go, and the totals start again from the third");
+    w.rebase(100 * BLOCK);
+    assert_eq!((w.first, w.cum.len()), (100, 0), "a base past everything counted drops all of it");
+    assert!(!w.behind(100 * BLOCK) && w.behind(101 * BLOCK));
+    w.push(7);
+    w.skip(100);
+    assert_eq!((w.first, w.cum.len()), (101, 0), "a block that was lost is left out");
+    assert_eq!(w.progress(103 * BLOCK), 0.0);
+}
+
+#[test]
+fn a_stored_line_counts_like_its_blob_says() {
+    // `stored_height` is what counts the lines still in the write buffer, so it has to agree with the index.
+    let line = stored(0, "你好啊世界");
+    assert_eq!(stored_height(&line, 5), 3);
+    let broken = Stored { style: vec![9, 9], ..line };
+    assert_eq!(stored_height(&broken, 5), 2, "an unreadable blob counts the line as narrow");
 }

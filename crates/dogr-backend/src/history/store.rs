@@ -4,7 +4,7 @@
 //! crash can only leave unreferenced bytes behind the last record. This module does the disk work for one writer;
 //! the in-memory side lives in `buffer.rs`.
 
-use super::{Line, Options, Stored};
+use super::{Line, Options, Stored, flags};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -505,6 +505,54 @@ pub fn read_disk(dir: &Path, starts: &[u64], end: u64, from: u64, to: u64) -> io
         }
     }
     Ok(out)
+}
+
+/// What the row count needs to know of one line: how wide it is, and for a line with wide cells its style blob (which
+/// holds the width bitmap). The text is never read.
+pub struct Shape {
+    pub display_cols: u32,
+    pub flags: u16,
+    /// The `.style` blob of a `HAS_WIDE` line; empty for any other.
+    pub style: Vec<u8>,
+}
+
+/// Read the shapes of lines `lo..hi` (seq) of the segment that starts at `seg`.
+///
+/// * `dir` - the history folder.
+/// * `seg` - `start_seq` of the segment.
+/// * `lo`, `hi` - the half-open range, inside the segment and inside what is already on disk.
+///
+/// Returns the shapes in seq order. A segment evicted meanwhile is `ErrorKind::NotFound`.
+// TEST: history/metrics/index/tests.rs
+pub fn read_shapes(dir: &Path, seg: u64, lo: u64, hi: u64) -> io::Result<Vec<Shape>> {
+    let mut idx = File::open(path(dir, seg, "idx"))?;
+    idx.seek(SeekFrom::Start(HEADER_LEN + (lo - seg) * RECORD_LEN))?;
+    let mut raw = vec![0u8; ((hi - lo) * RECORD_LEN) as usize];
+    idx.read_exact(&mut raw)?;
+    let records: Vec<Record> = raw.chunks_exact(RECORD_LEN as usize).map(Record::decode).collect();
+    // The blobs of the lines with wide cells are read in one call, from the first of them to the last.
+    let wide = |r: &&Record| r.flags & flags::HAS_WIDE != 0;
+    let mut style = Vec::new();
+    let mut base = 0;
+    if let (Some(first), Some(last)) = (records.iter().find(wide), records.iter().rfind(wide)) {
+        base = u64::from(first.style_off);
+        style = vec![0u8; (last.ends().1 - base) as usize];
+        let mut file = File::open(path(dir, seg, "style"))?;
+        file.seek(SeekFrom::Start(base))?;
+        file.read_exact(&mut style)?;
+    }
+    Ok(records
+        .iter()
+        .map(|r| {
+            let blob = if wide(&r) {
+                let at = (u64::from(r.style_off) - base) as usize;
+                style[at..at + r.style_len as usize].to_vec()
+            } else {
+                Vec::new()
+            };
+            Shape { display_cols: r.display_cols, flags: r.flags, style: blob }
+        })
+        .collect())
 }
 
 /// Read lines `lo..hi` (seq) of the segment that starts at `seg`.

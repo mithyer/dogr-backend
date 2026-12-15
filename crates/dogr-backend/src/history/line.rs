@@ -219,7 +219,9 @@ pub fn wide_entries(style: &[u8]) -> Option<(usize, &[u8])> {
         at.take(len)?;
     }
     for _ in 0..at.varint()? {
-        (at.varint()?, at.varint()?, at.varint()?);
+        at.varint()?;
+        at.varint()?;
+        at.varint()?;
     }
     let entries = at.varint()?;
     let bits = at.take(entries.div_ceil(8))?;

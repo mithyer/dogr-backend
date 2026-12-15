@@ -5,6 +5,7 @@
 //! drops lines before they get a `seq` instead. All disk work happens on the writer thread.
 
 use super::ckpt::{self, Ckpt, Kind, Slot};
+use super::metrics::{self, Metrics};
 use super::store::{self, Store};
 use super::{BATCH_BYTES, BATCH_LINES, BUFFER_CAP, DISK_BYTES, Line, MIN_SEGMENT_BYTES, SEGMENT_BYTES, Stored, flags};
 use std::collections::VecDeque;
@@ -28,6 +29,8 @@ pub struct Options {
     /// First wait after a failed write; doubles up to `retry_max`.
     pub retry_first: Duration,
     pub retry_max: Duration,
+    /// The row-count index and passes (`metrics.rs`).
+    pub metrics: metrics::Config,
 }
 
 impl Default for Options {
@@ -38,6 +41,7 @@ impl Default for Options {
             buffer_cap: BUFFER_CAP,
             retry_first: Duration::from_secs(1),
             retry_max: Duration::from_secs(30),
+            metrics: metrics::Config::default(),
         }
     }
 }
@@ -131,6 +135,17 @@ pub struct History {
     shared: Arc<Shared>,
     tx: Sender<Msg>,
     writer: Option<JoinHandle<()>>,
+    /// Row counts at the widths viewers ask for.
+    metrics: Metrics,
+}
+
+/// Where the lines on disk are, for readers that go around `History::read` (the width index).
+pub struct DiskView {
+    pub dir: PathBuf,
+    /// `start_seq` of every segment, oldest first.
+    pub starts: Vec<u64>,
+    /// The seq after the last line that is on disk.
+    pub end: u64,
 }
 
 impl History {
@@ -142,6 +157,7 @@ impl History {
     /// Returns an error when the folder cannot be opened or holds files that are not history.
     pub fn open(dir: &Path, opts: Options) -> io::Result<History> {
         let store = Store::open(dir, &opts)?;
+        let metrics = Metrics::new(opts.metrics.clone());
         let next = store.next_seq();
         let cut = std::fs::read_to_string(dir.join(CUT_FILE)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
         let shared = Arc::new(Shared {
@@ -172,7 +188,7 @@ impl History {
             let shared = shared.clone();
             move || run_writer(&shared, store, &rx)
         })?;
-        Ok(History { shared, tx, writer: Some(writer) })
+        Ok(History { shared, tx, writer: Some(writer), metrics })
     }
 
     /// Add a finished line. Never blocks on the disk.
@@ -259,6 +275,22 @@ impl History {
     /// The seq after the last line that is on disk.
     pub fn on_disk(&self) -> u64 {
         self.shared.lock().disk_next_seq
+    }
+
+    /// The row counts of this history.
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    /// Where the segments are and how far they go.
+    pub fn disk_view(&self) -> DiskView {
+        let inner = self.shared.lock();
+        DiskView { dir: self.shared.dir.clone(), starts: inner.starts.clone(), end: inner.disk_next_seq }
+    }
+
+    /// Whether the history is being deleted.
+    pub fn discarded(&self) -> bool {
+        self.shared.lock().discard
     }
 
     /// The oldest seq that can be read.
@@ -387,12 +419,14 @@ impl History {
     // TEST: history/tests.rs[discarding_returns_at_once_and_the_writer_deletes_the_folder]
     pub fn discard(&self) {
         self.shared.lock().discard = true;
+        self.metrics.close();
         self.tx.send(Msg::Stop).ok();
     }
 
     /// Delete the history and wait until it is gone: the buffer is discarded and the folder removed.
     pub fn remove(mut self) {
         self.shared.lock().discard = true;
+        self.metrics.close();
         self.stop();
         std::fs::remove_dir_all(&self.shared.dir).ok();
     }
@@ -408,6 +442,7 @@ impl History {
 
 impl Drop for History {
     fn drop(&mut self) {
+        self.metrics.close();
         if self.writer.is_some() {
             seal(&mut self.shared.lock(), true);
             self.stop();

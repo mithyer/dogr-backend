@@ -219,14 +219,18 @@ fn a_mark_at_the_cursor_exports_nothing_that_was_already_painted() {
 
 #[test]
 fn rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them() {
-    // A screen that painted nothing, and an old screen still on the active screen: the mark's position tells.
+    // A screen that painted nothing, and an old screen still on the active screen.
     let mut empty = Terminal::new(10, 4, 1 << 20);
     let extractor = Extractor::at_cursor(&mut empty).expect("mark");
     assert!(!extractor.painted_above(&empty), "nothing above");
     let mut on_screen = Terminal::new(10, 4, 1 << 20);
     on_screen.write(b"old 1\r\nold 2\r\n");
     let extractor = Extractor::at_cursor(&mut on_screen).expect("mark");
-    assert!(!extractor.painted_above(&on_screen), "the mark is below the top of the screen: its position tells");
+    assert!(extractor.painted_above(&on_screen), "the old screen is above the mark");
+    // Output scrolls the old screen and the mark into scrollback together: only the row above the mark still tells.
+    on_screen.write(&b"new\r\n".repeat(6));
+    assert!(extractor.row(&on_screen).unwrap() <= on_screen.scrollback_rows(), "the mark is in scrollback");
+    assert!(extractor.painted_above(&on_screen), "the old screen went along (Audit #16)");
     // The old screen pushed into scrollback with the cursor sent home: the mark sits at the top of the active
     // screen as if nothing were above it.
     let mut pushed = Terminal::new(10, 4, 1 << 20);
@@ -321,7 +325,9 @@ fn csi_3j_split_across_three_chunks_triggers_cut_and_clear_boundary() {
     let after = b"\r\na1\r\na2\r\na3\r\na4\r\na5\r\n";
     screen.write(after);
     ex.run(&mut screen, after, &mut |l| out.push(l));
-    let first_after = out.iter().find(|l| l.text == b"a1").or_else(|| out.first()).unwrap();
+    // The first line stored after the clear is the one that carries the boundary: here the rest of the long line,
+    // whose first row went with the scrollback.
+    let first_after = out.get(stored).expect("a line was stored after the clear");
     assert_ne!(first_after.flags & flags::CLEAR_BOUNDARY, 0, "got flags={:#x}", first_after.flags);
     assert_eq!(first_after.flags & flags::GAP_BEFORE, 0, "CSI 3J must not be mislabeled as GAP_BEFORE");
 }
@@ -349,3 +355,4 @@ fn csi_3j_with_mark_on_active_screen_sets_clear_boundary_on_next_line() {
     let c1 = out.iter().find(|l| l.text == b"c1").unwrap();
     assert_ne!(c1.flags & flags::CLEAR_BOUNDARY, 0, "expected CLEAR_BOUNDARY after clear, got {:#x}", c1.flags);
 }
+    let stored = out.len();

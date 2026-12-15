@@ -631,6 +631,7 @@ impl Core {
                 .filter_map(|(id, gate)| Some((*id, gate.snapshot()?)))
                 .collect();
             let State { screens, relays, taps, .. } = &mut *st;
+            let mut carried = std::collections::BTreeMap::new();
             for (id, screen) in screens.iter_mut() {
                 if let Some(relay) = relays.get_mut(id) {
                     relay.flush(screen);
@@ -638,11 +639,18 @@ impl Core {
                 // Every complete line is stored before the snapshot, so the next core resumes after the last one.
                 if let Some(tap) = taps.get_mut(id) {
                     tap.run(screen, b"");
+                    // The snapshot holds the rows but not the mark between the stored lines and the unstored ones:
+                    // without it the next core would store the old screen of a restored terminal, or the primary
+                    // screen behind a full-screen program, a second time.
+                    if let Some(c) = tap.carried(screen) {
+                        carried.insert(*id, c);
+                    }
                 }
                 if let Some(snapshot) = screen.snapshot() {
                     let _ = write_atomic(&self.snapshot_path(*id), &snapshot);
                 }
             }
+            st.reg.carried = carried;
             self.save(&st);
         }
         self.settle_histories().await;

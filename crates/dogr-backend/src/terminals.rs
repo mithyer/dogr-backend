@@ -225,6 +225,11 @@ pub struct Registry {
     pub drafts: BTreeMap<u32, crate::input::SavedGate>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub replies: BTreeMap<u32, Vec<u8>>,
+    /// What each history recorder knows that the saved screen does not (where its first unexported row is), kept only
+    /// for planned handover; older cores ignore this field.
+    // TEST: tests/history_audit.rs[server_restart_while_on_alt_screen_does_not_duplicate_primary_history, server_restart_after_kept_respawn_does_not_store_banner_or_duplicate_old_screen]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub carried: BTreeMap<u32, crate::history::Carried>,
 }
 
 #[derive(Default)]

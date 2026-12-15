@@ -19,7 +19,7 @@ pub(crate) mod store;
 pub mod tap;
 
 pub use buffer::{DiskView, History, Options};
-pub use extract::Extractor;
+pub use extract::{Carried, Extractor};
 pub use store::Store;
 pub use tap::{Start, Tap};
 

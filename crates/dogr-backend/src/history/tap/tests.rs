@@ -226,7 +226,10 @@ fn recover(c: &ckpt::Ckpt, raw: &[u8]) -> (State, Vec<String>) {
             let (head, tail) = rest.split_at(at + 1);
             relay.feed(&mut screen, head);
             extractor.run(&mut screen, head, &mut emit);
-            rest = tail;
+            let (switch, after) = tail.split_at(switch_end(rest, at) - at - 1);
+            relay.feed(&mut screen, switch);
+            extractor.run(&mut screen, switch, &mut emit);
+            rest = after;
         }
         relay.feed(&mut screen, rest);
         extractor.run(&mut screen, rest, &mut emit);
@@ -451,13 +454,23 @@ fn only_a_complete_switch_to_the_alternate_screen_is_found() {
         (b"\x1b[?25;1049h", Some(0)),
         (b"\x1b[?47h", Some(0)),
         (b"x\x1b[1mbold\x1b[?1047h", Some(9)),
-        (b"\x1b[?1049l", None),
+        // A switch back is cut at too: the extractor must see the alternate screen between an enter and a leave.
+        (b"\x1b[?1049l", Some(0)),
+        (b"x\x1b[?47l", Some(1)),
         (b"\x1b[?10490h", None),
         (b"\x1b[?1049", None),
         (b"\x1b[1049h", None),
         (b"\x1b[?25h\x1b[?2004h", None),
     ] {
         assert_eq!(alt_switch_at(bytes), at, "{:?}", String::from_utf8_lossy(bytes));
+    }
+}
+
+#[test]
+fn a_switch_ends_after_its_last_byte_and_no_later() {
+    for (bytes, end) in [(&b"\x1b[?1049lafter"[..], 8), (b"x\x1b[?25;1049hmore", 12), (b"\x1b[?47h", 6)] {
+        let at = alt_switch_at(bytes).unwrap();
+        assert_eq!(switch_end(bytes, at), end, "{:?}", String::from_utf8_lossy(bytes));
     }
 }
 
@@ -651,8 +664,10 @@ fn alt_enter_and_exit_in_one_chunk_sets_alt_exit() {
         b"b1\r\nb2\r\nb3\r\nb4\r\nb5\r\n\x1b[?1049hALT\x1b[?1049lafter1\r\nafter2\r\nafter3\r\nafter4\r\nafter5\r\n";
     tap.feed(&mut relay, &mut screen, chunk);
     let lines = tap.history().read(0, 100).unwrap();
-    let after1 = lines.iter().find(|l| l.text == "after1").expect("after1 stored");
-    assert_ne!(after1.flags & flags::ALT_EXIT, 0, "ALT_EXIT lost in same-chunk enter+exit: flags={:#x}", after1.flags);
+    // The line stored right after the exit carries it: the first row that was on the primary screen when the program
+    // left it and was not exported yet (b1 and b2 scrolled out before the enter), not the text printed after.
+    let marked: Vec<_> = lines.iter().filter(|l| l.flags & flags::ALT_EXIT != 0).map(|l| l.text.clone()).collect();
+    assert_eq!(marked, ["b3"], "ALT_EXIT lost in same-chunk enter+exit: {lines:?}");
 }
 
 /// Audit #19: restoring from an `alt_screen = true` checkpoint must arm `extractor.was_alt`, so leaving alt
@@ -677,8 +692,10 @@ fn restore_from_alt_screen_checkpoint_preserves_alt_exit() {
     tap2.feed(&mut relay2, &mut screen2, b"\x1b[?1049lafter1\r\nafter2\r\nafter3\r\nafter4\r\nafter5\r\n");
 
     let lines = history.read(0, 100).unwrap();
-    let after1 = lines.iter().find(|l| l.text == "after1").expect("after1 stored");
-    assert_ne!(after1.flags & flags::ALT_EXIT, 0, "ALT_EXIT lost after alt ckpt restore: flags={:#x}", after1.flags);
+    // The first line stored after the exit: the primary rows that were still on screen when the program entered the
+    // alternate screen (p1 and p2 scrolled out before the checkpoint), not the text printed after the exit.
+    let marked: Vec<_> = lines.iter().filter(|l| l.flags & flags::ALT_EXIT != 0).map(|l| l.text.clone()).collect();
+    assert_eq!(marked, ["p3"], "ALT_EXIT lost after alt ckpt restore: {lines:?}");
 }
 
 /// Audit #22: rapid `Tap::resize` calls within `RESIZE_DELAY` (100 ms) must not seal and fsync buffered lines on

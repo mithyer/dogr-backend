@@ -254,7 +254,9 @@ impl Core {
                 None
             };
             let exact = saved.is_some();
-            let Rebuilt { mut screen, relay, tap } = self.rebuild(st, h, &tail, saved);
+            // Taken after a crash too, so a stale one never waits for a later run.
+            let carried = st.reg.carried.remove(&id).filter(|_| exact);
+            let Rebuilt { mut screen, relay, tap } = self.rebuild(st, h, &tail, saved, carried);
             // After a handover the tail is new output nobody answered yet; after a
             // crash it was answered long ago and replies would be typed as garbage.
             let replies = Relay::take_responses(&mut screen);

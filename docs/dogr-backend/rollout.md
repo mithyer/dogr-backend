@@ -38,7 +38,7 @@ Each phase starts with the tests in its last column (the repository is test-firs
 
 **Repository rules checklist** (`AGENTS.md`):
 
-- New code goes into new files (`history/`, `api/history.rs`); `api.rs` (46.0 KB), `api/types.rs` (34.9 KB) and `server.rs` (34.1 KB) get no more than small hooks.
+- New code goes into new files (`history/`, `api/history.rs`); `api.rs` (36.4 KB), `api/types.rs` (35.4 KB) and `server.rs` (34.3 KB) get no more than small hooks.
 - Regenerate the schema (`DGRN_UPDATE_SCHEMA=1`) and the command docs (`sh scripts/docs.sh --write`; CI runs `--check`), run `just notices` for any new dependency, update `crates/dogr-backend/src/SKILL.md` and `CHANGELOG.md`.
 - The focus change alters documented behavior for negotiated clients, so it needs the maintainer's agreement before it merges upstream.
 - Phase 0 and the `ghostty-vt` wrapper changes are written to be upstreamable. Only history storage stays fork-only. This keeps the fork's footprint in shared files (`server.rs`, `viewers.rs`, `runtime.rs`, `runtime/holders.rs`, `api.rs`, `remote/route.rs`) small, so the upstream sync below stays cheap. A patch meant for upstream is made on a branch cut from `upstream/master` (upstream names; `ghostty-vt` is not renamed at all) and brought into master through `scripts/rebrand.py --filter`.

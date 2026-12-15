@@ -1,5 +1,20 @@
 # herdr-core changelog
 
+## [0.1.23-d1] - 2026-12-15
+
+The first release of `dogr-backend`, a fork of herdr-core 0.1.23 built for the dogr-desktop app. Everything below is new compared with herdr-core.
+
+### New
+- **It runs beside herdr-core.** The program is `dogr-backend` with the command `dgrn`; its variables (`DGRN_*`), folders, socket and service names are its own, so an installed herdr-core (`hc`) is never touched.
+- **Every terminal keeps the text it printed on disk.** `dgrn read --lines N` now reaches back past the screen's memory, up to `history_disk_mb` per terminal (64 by default) and `history_disk_total_mb` in all (1024); past a limit the oldest text goes first, finished terminals before live ones. `history_disk_mb = 0` turns it off.
+- **After a core crash the history of a terminal is picked up from a saved checkpoint**, so its lines are neither lost nor repeated.
+- **`dgrn read` leaves out what a terminal erased.** Text wiped by `clear` or a reset, or left behind when a kept terminal starts a new shell without `restore_screen`, no longer comes back.
+- **Apps can page through, search and measure a terminal's history.** The new calls `terminal.history.fetch`, `copy`, `metrics` and `search`, and `history` events for subscribers that ask for them, serve viewers such as dogr-desktop. They are not CLI commands.
+- **`dgrn update` reads this repository's GitHub releases** and orders `-d<build>` versions such as `0.1.23-d5`.
+
+### Fixed
+- **An agent waiting at a startup question now counts as blocked.** Before, an agent that reported a blocked question (like a trust dialog) before any status of its own showed no status: `dgrn wait` kept waiting and `dgrn send` or a template typed into the dialog. Now `dgrn wait` returns, `dgrn ls` shows `blocked`, and `dgrn send` refuses. (From herdr-core, after 0.1.23.)
+
 ## [0.1.23] - 2026-12-01
 
 ### New

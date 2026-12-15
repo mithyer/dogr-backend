@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleIdentifier</key><string>dev.herdr.core</string>
-    <key>CFBundleName</key><string>Herdr Core</string>
-    <key>CFBundleDisplayName</key><string>Herdr Core</string>
-    <key>CFBundleExecutable</key><string>herdr-core</string>
+    <key>CFBundleIdentifier</key><string>dev.dogr.backend</string>
+    <key>CFBundleName</key><string>Dogr Backend</string>
+    <key>CFBundleDisplayName</key><string>Dogr Backend</string>
+    <key>CFBundleExecutable</key><string>dogr-backend</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
     <key>CFBundleVersion</key><string>@VERSION@</string>

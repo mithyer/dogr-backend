@@ -150,11 +150,13 @@ would conflict on every hunk near a renamed string. Instead a local branch
 successive upstream commits, and `master` merges that branch. The merge base is
 then the previous rebranded upstream tree, so only genuine upstream changes show
 up, already renamed. The remote `upstream` is `herdrdev/herdr-core`. Last
-upstream commit in master: `2df14d7` (update this after every sync). The script
+upstream commit in master: `74d904e` (update this after every sync). The script
 lives only on `master`, so each block starts by copying the current one out;
 never reuse an old copy.
 
-Once, when upstream first moves past `2df14d7`:
+Once, when upstream first moves past `2df14d7` (done: the merge base is recorded in master, and the
+local branch `rebrand` points at the last rebranded upstream commit; in a clone that lacks it, create it with
+`git branch rebrand <second parent of the last "merge upstream" commit>`):
 
 ```sh
 git show master:scripts/rebrand.py > /tmp/rebrand.py

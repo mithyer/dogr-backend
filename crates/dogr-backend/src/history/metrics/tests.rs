@@ -211,10 +211,14 @@ fn a_dragged_window_leaves_at_most_four_passes_and_none_once_nobody_asks() {
     for cols in 2..=21 {
         history.metrics().ask(&history, cols, Duration::ZERO);
     }
-    // A pass that was told to stop does so at its next block.
-    std::thread::sleep(Duration::from_millis(120));
-    assert!(history.metrics().running() <= MAX_PASSES, "{} passes", history.metrics().running());
-    assert!(history.metrics().running() > 0);
+    // A pass that was told to stop does so at its next block: wait for that (a fixed sleep is a guess a loaded
+    // machine can lose) and look at the count the wait ended on, so the survivors are counted at that moment.
+    let mut left = usize::MAX;
+    until("the passes told to stop to stop", || {
+        left = history.metrics().running();
+        left <= MAX_PASSES
+    });
+    assert!(left > 0, "the passes nobody was told to stop are still counting");
     until("every pass to give up", || history.metrics().running() == 0);
 }
 

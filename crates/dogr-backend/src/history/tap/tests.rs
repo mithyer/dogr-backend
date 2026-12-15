@@ -100,6 +100,41 @@ fn the_live_row_is_where_the_unexported_text_starts() {
 }
 
 #[test]
+fn the_stored_row_is_the_live_row_unless_a_restored_old_screen_is_still_above_it() {
+    // Where the old screen and its banner are: on the active screen above the cursor (macOS and Linux), or pushed
+    // into scrollback with the cursor sent home (Windows, see `kept.rs`).
+    let on_screen = |screen: &mut Screen| screen.write(b"old 1\r\nold 2\r\n-- new shell --\r\n");
+    let in_scrollback = |screen: &mut Screen| {
+        on_screen(screen);
+        screen.write(&b"\n".repeat(4));
+        screen.write(b"\x1b[H");
+    };
+    let mut taps = Vec::new();
+    for (name, paint) in [("on the screen", &on_screen as &dyn Fn(&mut Screen)), ("in scrollback", &in_scrollback)] {
+        let dir = Scratch::new();
+        let mut screen = Screen::new(20, 4, 1 << 20);
+        paint(&mut screen);
+        let tap = tap(&dir, &mut screen, Start::Cursor, true);
+        assert!(tap.live_row(&screen).is_some(), "{name}: the mark is there");
+        assert_eq!(tap.stored_row(&screen), None, "{name}: the old screen is not stored, so the stored view is wrong");
+        taps.push((tap, screen, dir));
+    }
+    // The program clears the screen and its scrollback: the pushed old screen is gone, so what is above the mark is
+    // what was stored.
+    let (pushed, screen, _dir) = &mut taps[1];
+    pushed.feed(&mut Relay::default(), screen, b"\x1b[3J\x1b[Hnew\r\n");
+    assert!(pushed.stored_row(screen).is_some(), "the old screen is gone");
+    assert_eq!(pushed.stored_row(screen), pushed.live_row(screen));
+    // A screen that painted nothing before the tap began has nothing above its mark but what is stored.
+    let dir = Scratch::new();
+    let mut screen = Screen::new(20, 4, 1 << 20);
+    let mut tap = tap(&dir, &mut screen, Start::Cursor, true);
+    tap.feed(&mut Relay::default(), &mut screen, b"a\r\nb\r\nc\r\nd\r\ne");
+    assert!(tap.stored_row(&screen).is_some(), "nothing painted above");
+    assert_eq!(tap.stored_row(&screen), tap.live_row(&screen));
+}
+
+#[test]
 fn origin_exports_the_scrollback_a_screen_already_holds_and_top_does_not() {
     for (start, expected) in [(Start::Origin, vec!["a", "b", "c", "d"]), (Start::Top, vec!["c", "d"])] {
         let dir = Scratch::new();

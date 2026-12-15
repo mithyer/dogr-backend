@@ -45,9 +45,9 @@ pub(super) fn view(core: &Core, st: &State, id: u32, lines: usize) -> (Option<St
     if lines > 0
         && let (Some(tap), Some(screen)) = (st.taps.get(&id), st.screens.get(&id))
         && !screen.alt_screen()
-        // A mark below the top of the screen is the old screen of a restored terminal: it stays on the screen
-        // but is not stored, so the whole screen text is the better answer.
-        && let Some(row) = tap.live_row(screen).filter(|row| *row <= screen.scrollback_rows())
+        // The old screen of a restored terminal (below the top of the screen, or pushed up into scrollback) stays
+        // on the screen but is not stored, so the whole screen text is the better answer.
+        && let Some(row) = tap.stored_row(screen)
     {
         let history = tap.history().clone();
         let (first, end) = (history.visible_from(), history.next_seq());

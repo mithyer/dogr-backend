@@ -163,6 +163,17 @@ impl Tap {
         self.extractor.row(screen)
     }
 
+    /// The screen row where the live text begins when everything above it is in the history, so a read can put the
+    /// stored lines before it. `None` when that does not hold: the mark was lost, it is below the top of the active
+    /// screen, or the old screen of a restored terminal (display only, never stored) is still above it. The whole
+    /// screen text is the answer then.
+    ///
+    /// * `screen` - the terminal's screen.
+    // TEST: history/tap/tests.rs[the_stored_row_is_the_live_row_unless_a_restored_old_screen_is_still_above_it]
+    pub fn stored_row(&self, screen: &Screen) -> Option<u32> {
+        self.live_row(screen).filter(|row| *row <= screen.scrollback_rows() && !self.extractor.painted_above(screen))
+    }
+
     /// Give program output to the relay and its screen in slices, exporting after each.
     ///
     /// * `relay` - the terminal's relay.

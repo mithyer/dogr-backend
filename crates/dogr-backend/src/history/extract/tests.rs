@@ -218,6 +218,29 @@ fn a_mark_at_the_cursor_exports_nothing_that_was_already_painted() {
 }
 
 #[test]
+fn rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them() {
+    // A screen that painted nothing, and an old screen still on the active screen: the mark's position tells.
+    let mut empty = Terminal::new(10, 4, 1 << 20);
+    let extractor = Extractor::at_cursor(&mut empty).expect("mark");
+    assert!(!extractor.painted_above(&empty), "nothing above");
+    let mut on_screen = Terminal::new(10, 4, 1 << 20);
+    on_screen.write(b"old 1\r\nold 2\r\n");
+    let extractor = Extractor::at_cursor(&mut on_screen).expect("mark");
+    assert!(!extractor.painted_above(&on_screen), "the mark is below the top of the screen: its position tells");
+    // The old screen pushed into scrollback with the cursor sent home: the mark sits at the top of the active
+    // screen as if nothing were above it.
+    let mut pushed = Terminal::new(10, 4, 1 << 20);
+    pushed.write(b"old 1\r\nold 2\r\n");
+    pushed.write(&b"\n".repeat(4));
+    pushed.write(b"\x1b[H");
+    let extractor = Extractor::at_cursor(&mut pushed).expect("mark");
+    assert_eq!(extractor.row(&pushed), Some(pushed.scrollback_rows()));
+    assert!(extractor.painted_above(&pushed), "rows above the mark are still there");
+    pushed.write(b"\x1b[3J");
+    assert!(!extractor.painted_above(&pushed), "scrollback was cleared");
+}
+
+#[test]
 fn a_noted_gap_flags_the_next_line_only() {
     let mut rig = Rig::new(10, 3, 1 << 20);
     rig.extractor.mark_gap();

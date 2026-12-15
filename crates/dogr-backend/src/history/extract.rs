@@ -40,6 +40,10 @@ pub struct Extractor {
     finished: bool,
     /// A boundary was set since `take_cut` was last asked: the history must hide what is stored so far.
     cut: bool,
+    /// The last row painted above a mark that started at the cursor, when that row sits in scrollback: the old
+    /// screen of a restored terminal pushed up (Windows, `kept.rs`) leaves the mark at the top of the active screen,
+    /// where its position no longer tells that unstored rows are above it. Follows the row until scrollback loses it.
+    painted: Option<TrackedRef>,
     /// The end of the last output when it stopped inside `CSI 3J` or `RIS`, so the next output completes it.
     carry: Vec<u8>,
 }
@@ -71,8 +75,25 @@ impl Extractor {
     /// * `screen` - a screen on its primary buffer.
     ///
     /// Returns `None` when the screen cannot track a row.
+    // TEST: history/extract/tests.rs[rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them]
     pub fn at_cursor(screen: &mut Screen) -> Option<Extractor> {
-        Self::at(screen, screen.cursor_screen_row())
+        let row = screen.cursor_screen_row();
+        let mut extractor = Self::at(screen, row)?;
+        // Rows above the mark that are on the active screen show by the mark's position; only rows already in
+        // scrollback need a row of their own to be remembered by.
+        if row <= screen.scrollback_rows() {
+            extractor.painted = row.checked_sub(1).and_then(|above| screen.track_row(above));
+        }
+        Some(extractor)
+    }
+
+    /// Whether rows painted before this extractor began are still in scrollback above the mark. They are display
+    /// only: never exported, so the stored lines do not hold them.
+    ///
+    /// * `screen` - the screen the extractor runs on.
+    // TEST: history/extract/tests.rs[rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them]
+    pub fn painted_above(&self, screen: &Screen) -> bool {
+        self.painted.as_ref().is_some_and(|row| screen.tracked_row(row).is_some())
     }
 
     /// Continue on a screen restored from a snapshot of one this extractor had run on: every complete line was
@@ -111,6 +132,7 @@ impl Extractor {
             was_alt: false,
             finished: false,
             cut: false,
+            painted: None,
             carry: Vec::new(),
         })
     }

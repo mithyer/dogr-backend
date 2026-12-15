@@ -321,6 +321,19 @@ pub fn script(s: &Session, body: &str) -> String {
     )
 }
 
+/// A session whose screen memory holds only a few hundred lines, so reads must come from the stored history.
+pub fn small_memory() -> Session {
+    small_memory_with("")
+}
+/// Like [`small_memory`], with more settings for config.toml.
+pub fn small_memory_with(more: &str) -> Session {
+    let s = Session::new();
+    let path = s.root.join("config/dogr-backend/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("headless = \"80x24\"\nhistory_mb = 0.05\n{more}")).unwrap();
+    s
+}
+
 /// A named executable fixture, so reporting agents are distinct from root shells.
 pub fn executable(s: &Session, source: &str) -> String {
     static N: AtomicU32 = AtomicU32::new(0);

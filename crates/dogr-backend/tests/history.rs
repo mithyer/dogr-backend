@@ -4,18 +4,6 @@
 mod common;
 use common::*;
 
-/// A session whose screen memory holds only a few hundred lines, so reads must come from the stored history.
-fn small_memory() -> Session {
-    small_memory_with("")
-}
-/// Like [`small_memory`], with more settings for config.toml.
-fn small_memory_with(more: &str) -> Session {
-    let s = Session::new();
-    let path = s.root.join("config/dogr-backend/config.toml");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("headless = \"80x24\"\nhistory_mb = 0.05\n{more}")).unwrap();
-    s
-}
 /// Bytes of the files in a terminal's history folder (0 when there is none).
 fn folder_bytes(folder: &std::path::Path) -> u64 {
     std::fs::read_dir(folder).map_or(0, |d| d.map(|e| e.unwrap().metadata().unwrap().len()).sum())

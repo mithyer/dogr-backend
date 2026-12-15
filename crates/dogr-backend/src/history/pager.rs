@@ -6,15 +6,20 @@
 
 use super::Stored;
 use super::reflow::{VisualRow, reflow};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::io;
 
 /// How many lines the walk of a `tail` scrolled up reads and lays out at a time.
 const WALK_LINES: u64 = 256;
 
-/// A row's place: its line, and which row of the line it is at the viewer's width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A row's place: its line, and which row of the line it is at the viewer's width. Also the anchor of the API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Anchor {
+    /// The line: a number that is never used again while the terminal lives.
     pub seq: u64,
+    /// Which row of the line, from 0, at the width asked for. Past the line's last row it means the last row.
+    #[serde(default)]
     pub sub_wrap: u32,
 }
 

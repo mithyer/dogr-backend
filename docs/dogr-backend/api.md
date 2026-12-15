@@ -55,12 +55,12 @@ Instead, `terminal.history.fetch` returns **RLE styled spans** with per-response
 - Payload shrinks by **20–50×** compared to cell-by-cell JSON.
 - Frontends resolve `default` / `ansi(0..255)` / `rgb` against their own active `Theme` (`palette16`, `minimum_contrast`), so light and dark windows viewing the same terminal render accurately and re-theme instantaneously. Optional `uc` carries SGR 58 underline color (omitted when null/default) so colored diagnostics (e.g., curly underlines) survive scrollback.
 - Runs map directly into `dogr-term`'s `vt::Cell` vectors and `paint.rs`'s `RunKey` batching.
-- `cells` is the number of display cells the row uses, so a client can check its own width computation against the backend's.
+- `cells` is the number of display columns the row's run texts take (a wide character counts 2; the empty spacer cells that follow it are not sent), so a client can check its own width computation against the backend's: the sum of the widths of the run texts equals `cells`.
 - The 20–50× figure is against per-cell JSON. Against raw ANSI text the sizes are comparable. ANSI text, parsed by the client's own `libghostty-vt`, was considered as the wire format: it needs no new schema or decoder, but it loses style deduplication and needs a side array for each row's `(seq, sub_wrap)`. RLE stays for now; revisit it if the span decoder grows beyond a few hundred lines.
 
 ### 4.3 Core History Endpoints (`terminal.history.*`)
 
-All history methods live under `terminal.*` to match `dogr-backend`'s namespace, CLI generation, OpenRPC schema (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`) and remote routing (`ON_A_TERMINAL`). Handlers and types go into new files (`api/history.rs`, `api/history_types.rs`), because `api.rs` (46.0 KB) is close to the 48 KB cap.
+All history methods live under `terminal.*` to match `dogr-backend`'s namespace, CLI generation, OpenRPC schema (`DGRN_UPDATE_SCHEMA=1 cargo test -p dogr-backend --test m0`) and remote routing (`ON_A_TERMINAL`). Handlers and types go into new files (`api/history.rs`, `api/history_types.rs`), because `api.rs` (47.8 KB) is close to the 48 KB cap.
 
 #### 1) `terminal.history.metrics` (Exact Scrollbar Region Calculation)
 
@@ -84,18 +84,23 @@ All history methods live under `terminal.*` to match `dogr-backend`'s namespace,
     - `{ "after": anchor }`: newer visual rows strictly after `anchor`
     - `{ "around": { "anchor": anchor } | { "visual_row": u64 } }`: rows centered on an anchor or a scrollbar coordinate
     - `{ "tail": true, "scroll_up"?: u64, "scroll_cols"?: u16 }`: the latest bottom visual rows, optionally shifted upward by `scroll_up` visual rows (used when leaving `Follow` mode, section [6.1](runtime.md#61-hybrid-live-stream-follow-and-unified-history-history)). `scroll_up` is counted at `scroll_cols` (default: `cols`). The position found that way is re-expressed at `cols` by cell offset inside its logical line (`sub_wrap' = floor(sub_wrap * scroll_cols / cols)`), so a non-controller whose local VT has the PTY grid lands on the same text. The result can differ by one row at wide characters
-  - `limit: u32`: maximum visual rows (server-capped, e.g., 512)
+  - `limit: u32`: maximum visual rows. Without `limit` (or `0`) a page is as tall as `rows`; the server never returns more than 512.
+  - Exactly one of `before`, `after`, `around` and `tail` must be set, and `scroll_up` / `scroll_cols` only go with `tail`; anything else is `invalid_params`, and so are `cols = 0` and `scroll_cols = 0`. `tail` without `scroll_up` is the true end. Phase 2a takes only `{ "anchor" }` in `around`; `visual_row` comes with the metrics in Phase 2b.
 - **Response**:
   - `styles`, `links`, `rows`: RLE styled visual rows (section [4.2](#42-wire-row-format-rle-styled-spans--semantic-color-table))
   - `head_anchor`, `tail_anchor`: boundary anchors of the slice
   - `has_more_before: bool`, `has_more_after: bool`
-  - `first_visual_row: u64`, `total_visual_rows: u64`, `live_start_seq: u64`
+  - `live_start_seq: u64`. `first_visual_row` and `total_visual_rows` come with the metrics in Phase 2b, because both need the per-width row counts.
   - `clamped: bool`: an anchor below `base_seq` (evicted) is clamped to the oldest retained row instead of failing, and this flag is set so the client can show "older output was removed"
+- **What the live part contains** (Phase 2a): the rows of the primary active screen from the tracked ref (or, on a terminal restored after a restart, from its mark; the old screen above the mark is display only) down to the last row of the screen, **blank rows below the cursor included**. A client in `Follow` mode shows the bottom of the screen, so a `tail` with `scroll_up` counted from there only lands on the same text when the blank rows count too. Phase 2b's `total_visual_rows` must count the same rows, or the scrollbar and `fetch` disagree.
+- **Alternate screen**: while a program such as `vim` has the alternate screen up, the live part is empty. The primary screen underneath cannot be read, so the fetch ends at the last stored line and `live_start_seq` is the next sequence number.
+- **Errors**: `not_found` (no such terminal), `machine_unknown`, `unavailable` (the terminal has no stored history, `history_disk_mb = 0`; or the files could not be read), `invalid_params`. A finished terminal is read from its stored history and its history is closed again after the call. The call runs on a blocking worker and holds `core.lock()` only to take its snapshot. There is no cancellation in 2a: a page reads at most 512 rows (about 1,025 lines), so it is short.
 
 #### 3) `terminal.history.copy` (Cross-Page & Cross-Boundary Selection Copy)
 
 - **Request**: `{ "terminal", "cols": u16, "start_anchor", "start_col": u16, "end_anchor", "end_col": u16 }`
 - **Response**: `{ "text": String }`: plain text reconstructed across evicted frontend pages and across the disk/live-screen boundary, with soft wraps joined back into logical lines as in standard terminal copy.
+- **Rules**: the end cell is included; a wide character is taken when either of its two columns is selected; an end before the start is swapped; a `sub_wrap` past the last row of a line means that row. Anchors outside what is stored are cut to what exists. The text is read in chunks of 256 lines, so a long selection never holds the core; one over 8 MB of text is `invalid_params` ("the selection is over 8 MB of text"). Errors are the same as `fetch`.
 
 #### 4) History notifications (`events.subscribe`, opt-in)
 

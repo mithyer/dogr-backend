@@ -33,6 +33,9 @@ pub const FINISHED_LINES: usize = 1000;
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod history;
+mod history_types;
+mod history_wire;
 mod put;
 mod run;
 mod stored;
@@ -41,6 +44,8 @@ use doc::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
 mod waiting;
+use history::*;
+use history_types::*;
 use run::*;
 pub(crate) use run::{child_env, not_stopping, tail, terminal_env, terminal_identity};
 pub use types::*;
@@ -141,6 +146,12 @@ methods! { Ctx<'_>;
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, live or finished.",
         errors ["not_found", "machine_unknown", "denied"];
+    "terminal.history.fetch" => terminal_history_fetch, HistoryFetchParams => HistoryFetchResult,
+        "A page of a terminal's rows at the caller's width, from its stored lines and its live screen: the newest (`tail`), or those before, after or around an anchor. Rows come as runs of text over tables of styles and links. An anchor older than what is kept gives the oldest rows and `clamped`.",
+        errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "denied"];
+    "terminal.history.copy" => terminal_history_copy, HistoryCopyParams => HistoryCopyResult,
+        "The text between two cells of a terminal's history at the caller's width: rows of one line joined, a newline between lines. Reads across the stored lines and the live screen.",
+        errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "denied"];
     "terminal.attach" => terminal_attach, AttachParams => AttachResult,
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed", "denied"];

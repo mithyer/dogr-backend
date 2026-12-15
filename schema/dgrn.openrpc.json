@@ -1,6 +1,28 @@
 {
   "components": {
     "schemas": {
+      "Anchor": {
+        "description": "A row's place: its line, and which row of the line it is at the viewer's width. Also the anchor of the API.",
+        "properties": {
+          "seq": {
+            "description": "The line: a number that is never used again while the terminal lives.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sub_wrap": {
+            "default": 0,
+            "description": "Which row of the line, from 0, at the width asked for. Past the line's last row it means the last row.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq"
+        ],
+        "type": "object"
+      },
       "AttachResult": {
         "properties": {
           "automatic_input": {
@@ -373,6 +395,332 @@
           "methods",
           "features"
         ],
+        "type": "object"
+      },
+      "HistoryAround": {
+        "description": "Rows centered on an anchor.",
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor",
+            "description": "The row to center on."
+          }
+        },
+        "required": [
+          "anchor"
+        ],
+        "type": "object"
+      },
+      "HistoryColor": {
+        "description": "A color as the program set it. The viewer picks the real color from its own theme.",
+        "oneOf": [
+          {
+            "const": "default",
+            "description": "The viewer's default color.",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An entry of the 256 color palette.",
+            "properties": {
+              "ansi": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ansi"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "True color: red, green, blue.",
+            "properties": {
+              "rgb": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "rgb"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HistoryCopyResult": {
+        "properties": {
+          "text": {
+            "description": "The text: rows of one line joined, a newline between lines. A start after the end is swapped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "HistoryFetchResult": {
+        "properties": {
+          "clamped": {
+            "description": "The anchor asked for was older than what is kept: the page is what is left, from the oldest row.",
+            "type": "boolean"
+          },
+          "has_more_after": {
+            "description": "There are newer rows than the page.",
+            "type": "boolean"
+          },
+          "has_more_before": {
+            "description": "There are older rows than the page.",
+            "type": "boolean"
+          },
+          "head_anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first row's anchor; left out for an empty page."
+          },
+          "links": {
+            "description": "Every link the rows use, each once.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "live_start_seq": {
+            "description": "Lines from this number on are not stored yet (on the live screen), so their rows can still change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "The page, oldest row first.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryRow"
+            },
+            "type": "array"
+          },
+          "styles": {
+            "description": "Every style the rows use, each once.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryStyle"
+            },
+            "type": "array"
+          },
+          "tail_anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last row's anchor; left out for an empty page."
+          }
+        },
+        "required": [
+          "styles",
+          "links",
+          "rows",
+          "has_more_before",
+          "has_more_after",
+          "live_start_seq",
+          "clamped"
+        ],
+        "type": "object"
+      },
+      "HistoryRow": {
+        "description": "One row at the width asked for.",
+        "properties": {
+          "cells": {
+            "description": "The columns the runs' text takes, so a viewer can check its own width against the core's. A row that ends\nits line stops at its last written cell.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runs": {
+            "description": "The text, in order.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryRun"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "The line the row belongs to.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sub_wrap": {
+            "description": "Which row of the line this is, from 0.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wrapped_next": {
+            "description": "The line goes on in the next row.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "seq",
+          "sub_wrap",
+          "wrapped_next",
+          "cells",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "HistoryRun": {
+        "description": "Text that looks the same all through.",
+        "properties": {
+          "l": {
+            "description": "Its link: an index into `links`; left out when there is none.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "s": {
+            "description": "Its style: an index into `styles`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The text. A wide character is one character here and takes two columns.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "s"
+        ],
+        "type": "object"
+      },
+      "HistoryStyle": {
+        "description": "How a run of text looks. Runs point to these by index.",
+        "properties": {
+          "bg": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryColor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Background color; `null` for none."
+          },
+          "fg": {
+            "$ref": "#/components/schemas/HistoryColor",
+            "description": "Text color."
+          },
+          "flags": {
+            "description": "Bits: 1 bold, 2 italic, 4 faint, 8 blink, 16 inverse, 32 invisible, 64 strikethrough, 128 overline, and in\nbits 8 to 10 the underline (0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uc": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryColor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Underline color; left out when there is none."
+          }
+        },
+        "required": [
+          "fg",
+          "flags"
+        ],
+        "type": "object"
+      },
+      "HistoryTarget": {
+        "description": "Which rows to fetch: set exactly one of `before`, `after`, `around` and `tail`.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows right below this anchor, oldest first."
+          },
+          "around": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryAround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows around an anchor, which is in the page."
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows right above this anchor, oldest first."
+          },
+          "scroll_cols": {
+            "description": "With `scroll_up`: the width the rows were counted at; default `cols`. The place found is moved to `cols` by\nits offset in its line, so a viewer whose own grid has this width lands on the same text.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scroll_up": {
+            "description": "With `tail`: end the page this many rows above the newest, counted at `scroll_cols`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tail": {
+            "description": "The newest rows.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "HolderInfo": {
@@ -3508,6 +3856,225 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ReadResult"
+        }
+      }
+    },
+    {
+      "description": "A page of a terminal's rows at the caller's width, from its stored lines and its live screen: the newest (`tail`), or those before, after or around an anchor. Rows come as runs of text over tables of styles and links. An anchor older than what is kept gives the oldest rows and `clamped`.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.fetch",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The viewer's width in columns, at least 1. Rows are laid out for it.",
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The viewer's width in columns, at least 1. Rows are laid out for it.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The most rows to return, at most 512. Default `rows`.",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "The most rows to return, at most 512. Default `rows`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The viewer's height; the page has this many rows unless `limit` says otherwise.",
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "description": "The viewer's height; the page has this many rows unless `limit` says otherwise.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "Which rows.",
+          "name": "target",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/HistoryTarget",
+            "description": "Which rows."
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistoryFetchResult"
+        }
+      }
+    },
+    {
+      "description": "The text between two cells of a terminal's history at the caller's width: rows of one line joined, a newline between lines. Reads across the stored lines and the live screen.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.copy",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The width the selection was made at, at least 1.",
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The width the selection was made at, at least 1.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The row the selection ends on.",
+          "name": "end_anchor",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Anchor",
+            "description": "The row the selection ends on."
+          }
+        },
+        {
+          "description": "The last column of the selection, in that row: its cell is part of the selection.",
+          "name": "end_col",
+          "required": true,
+          "schema": {
+            "description": "The last column of the selection, in that row: its cell is part of the selection.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The row the selection starts on.",
+          "name": "start_anchor",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Anchor",
+            "description": "The row the selection starts on."
+          }
+        },
+        {
+          "description": "The first column of the selection, in that row.",
+          "name": "start_col",
+          "required": true,
+          "schema": {
+            "description": "The first column of the selection, in that row.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistoryCopyResult"
         }
       }
     },

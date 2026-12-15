@@ -1,0 +1,146 @@
+//! Params and results of `terminal.history.fetch` and `terminal.history.copy`
+//! (`docs/dogr-backend/api.md` 4.1 to 4.3).
+
+use crate::history::pager::Anchor;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Rows centered on an anchor.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryAround {
+    /// The row to center on.
+    pub anchor: Anchor,
+}
+
+/// Which rows to fetch: set exactly one of `before`, `after`, `around` and `tail`.
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+pub struct HistoryTarget {
+    /// The rows right above this anchor, oldest first.
+    pub before: Option<Anchor>,
+    /// The rows right below this anchor, oldest first.
+    pub after: Option<Anchor>,
+    /// The rows around an anchor, which is in the page.
+    pub around: Option<HistoryAround>,
+    /// The newest rows.
+    pub tail: Option<bool>,
+    /// With `tail`: end the page this many rows above the newest, counted at `scroll_cols`.
+    pub scroll_up: Option<u64>,
+    /// With `scroll_up`: the width the rows were counted at; default `cols`. The place found is moved to `cols` by
+    /// its offset in its line, so a viewer whose own grid has this width lands on the same text.
+    pub scroll_cols: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryFetchParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// The viewer's width in columns, at least 1. Rows are laid out for it.
+    pub cols: u16,
+    /// The viewer's height; the page has this many rows unless `limit` says otherwise.
+    pub rows: u16,
+    /// Which rows.
+    pub target: HistoryTarget,
+    /// The most rows to return, at most 512. Default `rows`.
+    pub limit: Option<u32>,
+}
+
+/// A color as the program set it. The viewer picks the real color from its own theme.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryColor {
+    /// The viewer's default color.
+    Default,
+    /// An entry of the 256 color palette.
+    Ansi(u8),
+    /// True color: red, green, blue.
+    Rgb([u8; 3]),
+}
+
+/// How a run of text looks. Runs point to these by index.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct HistoryStyle {
+    /// Text color.
+    pub fg: HistoryColor,
+    /// Background color; `null` for none.
+    pub bg: Option<HistoryColor>,
+    /// Bits: 1 bold, 2 italic, 4 faint, 8 blink, 16 inverse, 32 invisible, 64 strikethrough, 128 overline, and in
+    /// bits 8 to 10 the underline (0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed).
+    pub flags: u16,
+    /// Underline color; left out when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uc: Option<HistoryColor>,
+}
+
+/// Text that looks the same all through.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRun {
+    /// The text. A wide character is one character here and takes two columns.
+    pub text: String,
+    /// Its style: an index into `styles`.
+    pub s: u32,
+    /// Its link: an index into `links`; left out when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub l: Option<u32>,
+}
+
+/// One row at the width asked for.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRow {
+    /// The line the row belongs to.
+    pub seq: u64,
+    /// Which row of the line this is, from 0.
+    pub sub_wrap: u32,
+    /// The line goes on in the next row.
+    pub wrapped_next: bool,
+    /// The columns the runs' text takes, so a viewer can check its own width against the core's. A row that ends
+    /// its line stops at its last written cell.
+    pub cells: u32,
+    /// The text, in order.
+    pub runs: Vec<HistoryRun>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryFetchResult {
+    /// Every style the rows use, each once.
+    pub styles: Vec<HistoryStyle>,
+    /// Every link the rows use, each once.
+    pub links: Vec<String>,
+    /// The page, oldest row first.
+    pub rows: Vec<HistoryRow>,
+    /// The first row's anchor; left out for an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_anchor: Option<Anchor>,
+    /// The last row's anchor; left out for an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_anchor: Option<Anchor>,
+    /// There are older rows than the page.
+    pub has_more_before: bool,
+    /// There are newer rows than the page.
+    pub has_more_after: bool,
+    /// Lines from this number on are not stored yet (on the live screen), so their rows can still change.
+    pub live_start_seq: u64,
+    /// The anchor asked for was older than what is kept: the page is what is left, from the oldest row.
+    pub clamped: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryCopyParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// The width the selection was made at, at least 1.
+    pub cols: u16,
+    /// The row the selection starts on.
+    pub start_anchor: Anchor,
+    /// The first column of the selection, in that row.
+    pub start_col: u16,
+    /// The row the selection ends on.
+    pub end_anchor: Anchor,
+    /// The last column of the selection, in that row: its cell is part of the selection.
+    pub end_col: u16,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryCopyResult {
+    /// The text: rows of one line joined, a newline between lines. A start after the end is swapped.
+    pub text: String,
+}

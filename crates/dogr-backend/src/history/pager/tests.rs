@@ -37,10 +37,6 @@ fn ids(rows: &[VisualRow]) -> Vec<(u64, u32)> {
     rows.iter().map(|r| (r.seq, r.sub_wrap)).collect()
 }
 
-fn index(all: &[VisualRow], a: Anchor) -> usize {
-    all.iter().position(|r| (r.seq, r.sub_wrap) == (a.seq, a.sub_wrap)).expect("anchor is a row")
-}
-
 #[test]
 fn before_after_and_around_are_the_slices_of_one_full_layout_at_every_width_and_limit() {
     let c = Corpus::new(100, 12);
@@ -114,7 +110,11 @@ fn a_tail_scrolled_at_another_width_lands_on_the_same_text() {
         let bottom = page.rows.last().unwrap();
         if up == 0 {
             let newest = c.rows(cols);
-            assert_eq!(ids(&[bottom.clone()]), ids(&newest[newest.len() - 1..]), "no scroll is the very end");
+            assert_eq!(
+                ids(std::slice::from_ref(bottom)),
+                ids(&newest[newest.len() - 1..]),
+                "no scroll is the very end"
+            );
             continue;
         }
         assert_eq!(bottom.seq, target.seq, "up {up}");

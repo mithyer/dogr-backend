@@ -222,6 +222,8 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.interrupt",
     "terminal.wait",
     "terminal.put",
+    "terminal.history.fetch",
+    "terminal.history.copy",
 ];
 
 /// Where a call goes when it isn't here.

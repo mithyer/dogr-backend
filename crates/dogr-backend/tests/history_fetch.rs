@@ -3,49 +3,14 @@
 //! live screen once each, rows that keep their colors and links, anchors that outlive eviction, and a copy across the
 //! seam between what is on disk and what is on the screen.
 mod common;
+use common::history::*;
 use common::*;
 use serde_json::{Value, json};
-
-/// A call that must succeed: its result.
-fn call(c: &mut Conn, method: &str, params: Value) -> Value {
-    let reply = c.call(1, method, params);
-    assert!(reply.get("error").is_none(), "{method}: {reply}");
-    reply["result"].clone()
-}
-
-fn fetch(c: &mut Conn, t: &str, cols: u16, target: Value) -> Value {
-    call(c, "terminal.history.fetch", json!({"terminal": t, "cols": cols, "rows": 24, "target": target, "limit": 100}))
-}
-
-/// The text of a row of a page.
-fn row_text(row: &Value) -> String {
-    row["runs"].as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap()).collect()
-}
-
-/// Every row there is, oldest first, found by paging back from the newest: its anchor and its text.
-fn all_rows(c: &mut Conn, t: &str, cols: u16) -> Vec<(Value, String)> {
-    let mut rows = Vec::new();
-    let mut page = fetch(c, t, cols, json!({"tail": true}));
-    loop {
-        let here = page["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| (json!({"seq": r["seq"], "sub_wrap": r["sub_wrap"]}), row_text(r)));
-        rows.splice(0..0, here.collect::<Vec<_>>());
-        if page["has_more_before"] != true {
-            return rows;
-        }
-        page = fetch(c, t, cols, json!({"before": page["head_anchor"]}));
-    }
-}
 
 /// The numbers `n<k>` in the rows' text, in order.
 fn numbers(rows: &[(Value, String)]) -> Vec<u32> {
     rows.iter().filter_map(|(_, text)| text.strip_prefix('n')?.parse().ok()).collect()
 }
-
-const COUNT_TO_3000: &str = "i=1; while [ $i -le 3000 ]; do echo n$i; i=$((i+1)); done";
 
 #[test]
 fn pages_back_and_forward_cover_the_disk_the_buffer_and_the_screen_once_each() {

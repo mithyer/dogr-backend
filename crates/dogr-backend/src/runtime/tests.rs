@@ -683,6 +683,34 @@ async fn a_finished_terminal_closes_its_history_so_its_writer_thread_ends() {
     assert!(!kept, "a finished terminal must not keep an idle writer thread");
 }
 
+// TEST target for runtime/histories.rs[close_unused]
+#[tokio::test]
+async fn a_finished_terminals_history_stays_open_only_while_its_counts_are_asked() {
+    let (core, root) = test_core();
+    let kept = {
+        let mut st = core.lock();
+        let mut terminal = |finished: bool| {
+            let argv = vec!["sh".into()];
+            let id = st.reg.create(crate::terminals::NewTerminal { argv, ..Default::default() }, now_ms()).unwrap();
+            if finished {
+                st.reg.finish(id, Some(0), None, "exited", now_ms());
+            }
+            id
+        };
+        let (live, idle, asked) = (terminal(false), terminal(true), terminal(true));
+        for id in [live, idle, asked] {
+            assert!(core.history(&mut st, id, true).is_some());
+        }
+        let history = st.histories[&asked].clone();
+        history.metrics().ask(&history, 5, Duration::from_secs(5));
+        super::histories::close_unused(&mut st);
+        [live, idle, asked].map(|id| st.histories.contains_key(&id))
+    };
+    drop(core);
+    remove_root(&root);
+    assert_eq!(kept, [true, false, true], "(live, finished and never asked, finished and asked)");
+}
+
 // TEST target for runtime.rs[record_finish] (a terminal with no screen, not adopted after a restart, drops the
 // checkpoint an older run left)
 #[tokio::test]

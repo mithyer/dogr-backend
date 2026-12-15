@@ -899,6 +899,7 @@ pub const API_ONLY: &[&str] = &[
     "terminal.put_chunk",
     "terminal.put_finish",
     "terminal.put_abort",
+    "terminal.history.metrics",
     "terminal.history.fetch",
     "terminal.history.copy",
 ];

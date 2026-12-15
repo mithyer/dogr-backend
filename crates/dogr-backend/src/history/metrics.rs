@@ -48,11 +48,19 @@ pub struct Config {
     pub idle: Duration,
     /// How long a pass waits after each block. Zero except in tests, which need a pass that takes a while.
     pub pause: Duration,
+    /// How long a finished terminal's history stays open after its counts were last asked for. Longer than `idle`,
+    /// so a viewer that reads a page between two asks does not lose its counts.
+    pub keep: Duration,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { cache: SHARED.clone(), idle: Duration::from_secs(5), pause: Duration::ZERO }
+        Config {
+            cache: SHARED.clone(),
+            idle: Duration::from_secs(5),
+            pause: Duration::ZERO,
+            keep: Duration::from_secs(30),
+        }
     }
 }
 
@@ -205,6 +213,14 @@ impl Metrics {
             .iter()
             .filter(|c| c.lock().running)
             .count()
+    }
+
+    /// Some width was asked about within `Config::keep`: a viewer is still using the counts, so the history of a finished
+    /// terminal is worth keeping open for it (the counts and a pass that is building live in the open history).
+    // TEST: history/metrics/tests.rs[counts_are_in_use_until_nobody_has_asked_for_the_keep_time], runtime/tests.rs[a_finished_terminals_history_stays_open_only_while_its_counts_are_asked]
+    pub fn in_use(&self) -> bool {
+        let widths = self.widths.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        widths.iter().any(|c| c.lock().asked.elapsed() < self.cfg.keep)
     }
 
     /// The history is closed: stop every pass and drop its indexes.

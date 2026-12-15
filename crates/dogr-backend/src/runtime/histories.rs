@@ -23,6 +23,17 @@ const QUIET: Duration = Duration::from_secs(2);
 /// How often that is looked at: a pause is noticed within this long after `QUIET`.
 const QUIET_CHECK: Duration = Duration::from_millis(500);
 
+/// Let go of the history of every finished terminal that nobody is using the counts of. A metrics call leaves a
+/// finished terminal's history open (`api/history.rs`), because the counts and a pass that is still building live in
+/// it; this closes it once the viewer has not asked for a while. A live terminal's history is never closed here.
+///
+/// * `st` - the core state, which keeps the open histories.
+// TEST: runtime/tests.rs[a_finished_terminals_history_stays_open_only_while_its_counts_are_asked]
+pub(super) fn close_unused(st: &mut State) {
+    let State { histories, reg, .. } = st;
+    histories.retain(|id, h| reg.terminals.get(id).is_none_or(|t| t.is_live()) || h.metrics().in_use());
+}
+
 impl Core {
     /// `<state>/history/<address>`: the folder of terminal `id`'s history, which is gone with the terminal.
     pub(crate) fn history_dir(&self, id: u32) -> PathBuf {
@@ -171,6 +182,7 @@ impl Core {
             tick.tick().await;
             let histories: Vec<Arc<History>> = {
                 let mut guard = self.lock();
+                close_unused(&mut guard);
                 let State { taps, screens, relays, last_output, histories, .. } = &mut *guard;
                 for (id, tap) in taps.iter_mut() {
                     // A terminal that never printed counts as paused: its epoch checkpoint is already taken.

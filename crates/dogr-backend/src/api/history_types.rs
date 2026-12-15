@@ -1,4 +1,4 @@
-//! Params and results of `terminal.history.fetch` and `terminal.history.copy`
+//! Params and results of `terminal.history.metrics`, `terminal.history.fetch` and `terminal.history.copy`
 //! (`docs/dogr-backend/api.md` 4.1 to 4.3).
 
 use crate::history::pager::Anchor;
@@ -28,6 +28,51 @@ pub struct HistoryTarget {
     /// With `scroll_up`: the width the rows were counted at; default `cols`. The place found is moved to `cols` by
     /// its offset in its line, so a viewer whose own grid has this width lands on the same text.
     pub scroll_cols: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryMetricsParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// The viewer's width in columns, at least 2: at one column libghostty cuts a character made of several code
+    /// points (a flag, a family) apart, which a count cannot see.
+    pub cols: u16,
+    /// The viewer's height. The count does not depend on it; a viewer sends the same two numbers it sends `fetch`.
+    pub rows: u16,
+}
+
+/// What the core saw when it was asked for the counts.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryState {
+    /// The rows are counted.
+    Ok,
+    /// The terminal is losing lines (a disk that fails or is too slow): the rows are counted, but those are only
+    /// the lines that were kept. It ends when writes succeed again.
+    Gap,
+    /// The terminal has no stored history (`history_disk_mb = 0`): there is nothing to count.
+    Disabled,
+    /// The count at this width is still running (a new width, a long history, indexes that had to be read again):
+    /// ask again with the same numbers in about 250 ms and it joins the running count. `progress` says how far.
+    Building,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistoryMetricsResult {
+    /// The rows of the stored lines and the live screen at `cols`; left out unless `state` is `ok` or `gap`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_visual_rows: Option<u64>,
+    /// The first line that can be read: older ones were evicted or cleared.
+    pub base_seq: u64,
+    /// Lines from this number on are not stored yet (on the live screen), so their rows can still change.
+    pub live_start_seq: u64,
+    /// A full-screen program has the alternate screen up: nothing of it is stored, and no rows are counted for it.
+    pub alt_screen: bool,
+    /// What was observed.
+    pub state: HistoryState,
+    /// With `building`: the share of the count done, 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

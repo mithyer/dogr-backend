@@ -544,6 +544,54 @@
         ],
         "type": "object"
       },
+      "HistoryMetricsResult": {
+        "properties": {
+          "alt_screen": {
+            "description": "A full-screen program has the alternate screen up: nothing of it is stored, and no rows are counted for it.",
+            "type": "boolean"
+          },
+          "base_seq": {
+            "description": "The first line that can be read: older ones were evicted or cleared.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "live_start_seq": {
+            "description": "Lines from this number on are not stored yet (on the live screen), so their rows can still change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "progress": {
+            "description": "With `building`: the share of the count done, 0 to 1.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/HistoryState",
+            "description": "What was observed."
+          },
+          "total_visual_rows": {
+            "description": "The rows of the stored lines and the live screen at `cols`; left out unless `state` is `ok` or `gap`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "base_seq",
+          "live_start_seq",
+          "alt_screen",
+          "state"
+        ],
+        "type": "object"
+      },
       "HistoryRow": {
         "description": "One row at the width asked for.",
         "properties": {
@@ -614,6 +662,31 @@
           "s"
         ],
         "type": "object"
+      },
+      "HistoryState": {
+        "description": "What the core saw when it was asked for the counts.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The rows are counted.",
+            "type": "string"
+          },
+          {
+            "const": "gap",
+            "description": "The terminal is losing lines (a disk that fails or is too slow): the rows are counted, but those are only\nthe lines that were kept. It ends when writes succeed again.",
+            "type": "string"
+          },
+          {
+            "const": "disabled",
+            "description": "The terminal has no stored history (`history_disk_mb = 0`): there is nothing to count.",
+            "type": "string"
+          },
+          {
+            "const": "building",
+            "description": "The count at this width is still running (a new width, a long history, indexes that had to be read again):\nask again with the same numbers in about 250 ms and it joins the running count. `progress` says how far.",
+            "type": "string"
+          }
+        ]
       },
       "HistoryStyle": {
         "description": "How a run of text looks. Runs point to these by index.",
@@ -3856,6 +3929,89 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ReadResult"
+        }
+      }
+    },
+    {
+      "description": "How many rows a terminal takes at the caller's width (its stored lines and live screen), for a scrollbar. A width not counted yet answers `building` with `progress`: ask again in about 250 ms. Also the bounds: `base_seq`, `live_start_seq`.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.metrics",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The viewer's width in columns, at least 2: at one column libghostty cuts a character made of several code\npoints (a flag, a family) apart, which a count cannot see.",
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The viewer's width in columns, at least 2: at one column libghostty cuts a character made of several code\npoints (a flag, a family) apart, which a count cannot see.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The viewer's height. The count does not depend on it; a viewer sends the same two numbers it sends `fetch`.",
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "description": "The viewer's height. The count does not depend on it; a viewer sends the same two numbers it sends `fetch`.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistoryMetricsResult"
         }
       }
     },

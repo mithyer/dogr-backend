@@ -146,6 +146,9 @@ methods! { Ctx<'_>;
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, live or finished.",
         errors ["not_found", "machine_unknown", "denied"];
+    "terminal.history.metrics" => terminal_history_metrics, HistoryMetricsParams => HistoryMetricsResult,
+        "How many rows a terminal takes at the caller's width (its stored lines and live screen), for a scrollbar. A width not counted yet answers `building` with `progress`: ask again in about 250 ms. Also the bounds: `base_seq`, `live_start_seq`.",
+        errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "denied"];
     "terminal.history.fetch" => terminal_history_fetch, HistoryFetchParams => HistoryFetchResult,
         "A page of a terminal's rows at the caller's width, from its stored lines and its live screen: the newest (`tail`), or those before, after or around an anchor. Rows come as runs of text over tables of styles and links. An anchor older than what is kept gives the oldest rows and `clamped`.",
         errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "denied"];

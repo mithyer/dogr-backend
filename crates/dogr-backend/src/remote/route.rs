@@ -222,6 +222,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.interrupt",
     "terminal.wait",
     "terminal.put",
+    "terminal.history.metrics",
     "terminal.history.fetch",
     "terminal.history.copy",
 ];

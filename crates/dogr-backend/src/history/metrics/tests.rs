@@ -95,7 +95,8 @@ fn a_wide_character_that_does_not_fit_leaves_its_row_a_column_short() {
 
 /// Options whose passes take a while and give up soon, and whose indexes are cached in `cache`.
 fn slow(cache: Arc<IndexCache>, pause_ms: u64, idle_ms: u64) -> Options {
-    let metrics = Config { cache, idle: Duration::from_millis(idle_ms), pause: Duration::from_millis(pause_ms) };
+    let (idle, pause) = (Duration::from_millis(idle_ms), Duration::from_millis(pause_ms));
+    let metrics = Config { cache, idle, pause, ..Config::default() };
     Options { metrics, ..small() }
 }
 
@@ -218,6 +219,21 @@ fn a_pass_nobody_asks_about_any_more_stops_with_what_it_has_counted() {
     assert!(counted > 0 && counted < 10, "{counted} of 10 blocks counted");
     // What it counted is kept: the next ask goes on from it and agrees with a full reflow.
     assert_matches_reflow(&history, &ready(&history, 6), &history.read(0, 10_500).unwrap(), 6);
+}
+
+#[test]
+fn counts_are_in_use_until_nobody_has_asked_for_the_keep_time() {
+    let scratch = Scratch::new();
+    let keep = Duration::from_millis(150);
+    let metrics = Config { cache: IndexCache::new(INDEX_BYTES), keep, ..Config::default() };
+    let history = filled(&scratch, Options { metrics, ..small() }, 100, mixed);
+    assert!(!history.metrics().in_use(), "nobody has asked yet");
+    ready(&history, 5);
+    assert!(history.metrics().in_use());
+    until("the keep time to pass", || !history.metrics().in_use());
+    // Asking again is a use again: the viewer is back.
+    ready(&history, 5);
+    assert!(history.metrics().in_use());
 }
 
 #[test]

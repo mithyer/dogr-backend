@@ -1,5 +1,6 @@
-//! `terminal.history.fetch` and `terminal.history.copy`: pages and selections of a terminal's stored lines and its
-//! live screen, laid out for the viewer's width (`docs/dogr-backend/api.md` 4.3).
+//! `terminal.history.metrics`, `terminal.history.fetch` and `terminal.history.copy`: the row count, pages and
+//! selections of a terminal's stored lines and its live screen, laid out for the viewer's width
+//! (`docs/dogr-backend/api.md` 4.3).
 //!
 //! A call takes a snapshot under the core lock (which lines there are, and the live screen's lines as copies), then
 //! lays rows out on a blocking thread without the lock, so a terminal's output never waits for a viewer.
@@ -8,6 +9,7 @@ use super::history_types::*;
 use super::history_wire::{self, Edge, Selection};
 use super::*;
 use crate::history::live::live_lines;
+use crate::history::metrics::{Answer, stored_height};
 use crate::history::pager::{self, Anchor, At, Bounds, Lines};
 use crate::history::reflow::reflow;
 use crate::history::{History, Stored};
@@ -18,6 +20,8 @@ const MAX_ROWS: u32 = 512;
 const COPY_CHUNK: u64 = 256;
 /// The most text a copy reads.
 const COPY_MAX_BYTES: usize = 8 << 20;
+/// How long a metrics call waits for a count that is still running before it answers `building`.
+const METRICS_WAIT: Duration = Duration::from_millis(200);
 
 /// The lines of a terminal as of one moment: the stored ones, then the ones still on its screen.
 struct Source {
@@ -26,6 +30,8 @@ struct Source {
     live_start: u64,
     /// The lines of the live screen, from `live_start` on, as they were at that moment.
     live: Vec<Stored>,
+    /// A full-screen program has the alternate screen up, as of that moment.
+    alt_screen: bool,
 }
 
 impl Lines for Source {
@@ -53,25 +59,21 @@ impl Lines for Source {
 ///
 /// * `core` - the core.
 /// * `id` - the terminal.
+/// * `keep` - leave a finished terminal's history open (a metrics call: its counts live in the open history).
 ///
-/// Returns the lines and which there are, or `unavailable` when the terminal has no history (it is off, or there was
-/// never one).
-fn snapshot(core: &Core, id: u32) -> Result<(Source, Bounds), RpcError> {
+/// Returns the lines and which there are, or `None` when the terminal has no history (it is off, or there was never
+/// one).
+fn try_snapshot(core: &Core, id: u32, keep: bool) -> Option<(Source, Bounds)> {
     let mut st = core.lock();
     let live = st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
     let recording = st.taps.get(&id).map(|tap| tap.history().clone());
-    let Some(history) = recording.or_else(|| core.history(&mut st, id, false)) else {
-        let name = crate::terminals::address(id);
-        return Err(RpcError::new(
-            "unavailable",
-            format!("{name} has no stored history"),
-            "history_disk_mb = 0 turns it off",
-        ));
-    };
-    // Nothing writes to a finished terminal's history, so it is not kept open for the next call.
-    if !live {
+    let history = recording.or_else(|| core.history(&mut st, id, false))?;
+    // Nothing writes to a finished terminal's history, so it is not kept open for the next call, unless a viewer is
+    // using its counts: they are lost with it, and one that was still building would start over on every call.
+    if !live && !keep && !history.metrics().in_use() {
         st.histories.remove(&id);
     }
+    let alt_screen = st.screens.get(&id).is_some_and(|s| s.alt_screen());
     // Both numbers are read under the lock the terminal's output is fed under: no line is stored in between.
     let live_start = history.next_seq();
     let live = match (st.taps.get(&id), st.screens.get(&id)) {
@@ -85,7 +87,15 @@ fn snapshot(core: &Core, id: u32) -> Result<(Source, Bounds), RpcError> {
         _ => Vec::new(),
     };
     let bounds = Bounds { base: history.visible_from(), end: live_start + live.len() as u64 };
-    Ok((Source { history, live_start, live }, bounds))
+    Some((Source { history, live_start, live, alt_screen }, bounds))
+}
+
+/// `try_snapshot` for a call that cannot go on without a history: `unavailable` when there is none.
+fn snapshot(core: &Core, id: u32) -> Result<(Source, Bounds), RpcError> {
+    try_snapshot(core, id, false).ok_or_else(|| {
+        let name = crate::terminals::address(id);
+        RpcError::new("unavailable", format!("{name} has no stored history"), "history_disk_mb = 0 turns it off")
+    })
 }
 
 fn unreadable(e: io::Error) -> RpcError {
@@ -128,6 +138,53 @@ fn width(cols: u16) -> Result<(), RpcError> {
         0 => Err(RpcError::invalid_params("cols is at least 1")),
         _ => Ok(()),
     }
+}
+
+/// The rows of a terminal at a width: the counted stored lines plus the live screen's rows, or how far the count is.
+// TEST: tests/history_metrics.rs
+pub(super) async fn terminal_history_metrics(
+    core: Ctx<'_>,
+    p: HistoryMetricsParams,
+) -> Result<HistoryMetricsResult, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    if p.cols < 2 {
+        return Err(RpcError::invalid_params(
+            "cols is at least 2 for the metrics: at 1 a terminal cuts a character made of several code points apart",
+        ));
+    }
+    let Some((source, bounds)) = try_snapshot(core, id, true) else {
+        let alt_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
+        return Ok(HistoryMetricsResult {
+            total_visual_rows: None,
+            base_seq: 0,
+            live_start_seq: 0,
+            alt_screen,
+            state: HistoryState::Disabled,
+            progress: None,
+        });
+    };
+    let (base_seq, live_start_seq, alt_screen) = (bounds.base, source.live_start, source.alt_screen);
+    let cols = p.cols;
+    let counted = blocking(move || {
+        let history = &source.history;
+        let layout = match history.metrics().ask(history, cols, METRICS_WAIT) {
+            Answer::Ready(layout) => layout,
+            Answer::Building(done) => return Ok((None, Some(done), true)),
+            Answer::Failed => return Err(unreadable(io::Error::other("counting its rows hit a disk error"))),
+        };
+        // The stored lines before the live screen, then the live screen's own rows: the same lines `fetch` pages over.
+        let stored = layout.row_of(history, source.live_start).map_err(unreadable)?;
+        let live: u64 = source.live.iter().map(|l| u64::from(stored_height(l, cols))).sum();
+        Ok((Some(stored + live), None, history.healthy()))
+    })
+    .await?;
+    let (total_visual_rows, progress, healthy) = counted;
+    let state = match (total_visual_rows, healthy) {
+        (None, _) => HistoryState::Building,
+        (_, true) => HistoryState::Ok,
+        (_, false) => HistoryState::Gap,
+    };
+    Ok(HistoryMetricsResult { total_visual_rows, base_seq, live_start_seq, alt_screen, state, progress })
 }
 
 pub(super) async fn terminal_history_fetch(

@@ -638,3 +638,67 @@ fn finishing_removes_the_checkpoint() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// Audit #18: entering and leaving the alternate screen in one `Tap::feed` chunk must still flag `ALT_EXIT` on
+/// the next primary line (`alt_switch_at` splits only before entering alt screen, never before leaving it).
+#[test]
+fn alt_enter_and_exit_in_one_chunk_sets_alt_exit() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(40, 4, 64 * 1024);
+    let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+    let mut relay = Relay::default();
+    let chunk =
+        b"b1\r\nb2\r\nb3\r\nb4\r\nb5\r\n\x1b[?1049hALT\x1b[?1049lafter1\r\nafter2\r\nafter3\r\nafter4\r\nafter5\r\n";
+    tap.feed(&mut relay, &mut screen, chunk);
+    let lines = tap.history().read(0, 100).unwrap();
+    let after1 = lines.iter().find(|l| l.text == "after1").expect("after1 stored");
+    assert_ne!(after1.flags & flags::ALT_EXIT, 0, "ALT_EXIT lost in same-chunk enter+exit: flags={:#x}", after1.flags);
+}
+
+/// Audit #19: restoring from an `alt_screen = true` checkpoint must arm `extractor.was_alt`, so leaving alt
+/// screen immediately during tail replay still flags `ALT_EXIT` on the next primary line.
+#[test]
+fn restore_from_alt_screen_checkpoint_preserves_alt_exit() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(40, 4, 64 * 1024);
+    let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+    let mut relay = Relay::default();
+    let part1 = b"p1\r\np2\r\np3\r\np4\r\np5\r\n\x1b[?1049hIN_ALT";
+    tap.feed(&mut relay, &mut screen, part1);
+    tap.quiet(relay.held_len(), &screen);
+    let saved = wait_for(&dir, part1.len() as u64);
+    assert!(saved.alt_screen);
+    drop(tap);
+
+    crate::history::store::cut_dir_to(&dir.0, saved.committed_next_seq).unwrap();
+    let history = Arc::new(History::open(&dir.0, Options::default()).unwrap());
+    let (mut screen2, mut tap2) = Tap::restore(history.clone(), &saved, 64 * 1024, 40, 4).unwrap();
+    let mut relay2 = Relay::default();
+    tap2.feed(&mut relay2, &mut screen2, b"\x1b[?1049lafter1\r\nafter2\r\nafter3\r\nafter4\r\nafter5\r\n");
+
+    let lines = history.read(0, 100).unwrap();
+    let after1 = lines.iter().find(|l| l.text == "after1").expect("after1 stored");
+    assert_ne!(after1.flags & flags::ALT_EXIT, 0, "ALT_EXIT lost after alt ckpt restore: flags={:#x}", after1.flags);
+}
+
+/// Audit #22: rapid `Tap::resize` calls within `RESIZE_DELAY` (100 ms) must not seal and fsync buffered lines on
+/// every resize frame (`History::checkpoint` currently seals with `sync: true` and wakes the writer unconditionally).
+#[test]
+fn resize_drag_within_resize_delay_does_not_flush_each_frame() {
+    let dir = Scratch::new();
+    let mut screen = Screen::new(80, 4, 64 * 1024);
+    let mut tap = tap(&dir, &mut screen, Start::Origin, false);
+    let mut relay = Relay::default();
+    tap.feed(&mut relay, &mut screen, b"init1\r\ninit2\r\ninit3\r\ninit4\r\ninit5\r\n");
+    assert!(tap.history().wait(Duration::from_secs(2)));
+    let before = tap.history().writes();
+
+    for cols in 70..80 {
+        tap.feed(&mut relay, &mut screen, b"r1\r\nr2\r\nr3\r\nr4\r\nr5\r\n");
+        tap.resize(relay.held_len(), &mut screen, cols, 4);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let during_drag = tap.history().writes() - before;
+    assert_eq!(during_drag, 0, "resize drag triggered {during_drag} writes before RESIZE_DELAY elapsed");
+}

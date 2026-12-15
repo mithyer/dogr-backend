@@ -99,3 +99,42 @@ fn a_byte_is_in_the_row_that_holds_its_character() {
         }
     }
 }
+
+/// Audit #9 (unit): `reflow` always paints into a fresh Ghostty terminal with DEC mode 2027 (grapheme clustering)
+/// enabled. When the source terminal had mode 2027 disabled (`\x1b[?2027l`, e.g. tmux or legacy TUIs), `reflow`
+/// and `stored_height` disagree on the row count of ZWJ emojis, skin-tone sequences, flags, VS16, and Indic clusters.
+#[test]
+fn reflow_and_stored_height_agree_when_source_disabled_mode_2027() {
+    use crate::history::metrics::stored_height;
+
+    let samples = [
+        ("zwj_family", "aa👨‍👩‍👧‍👦bb"),
+        ("skin_tone", "aa👍🏽bb"),
+        ("flag_us", "aa🇺🇸bb"),
+        ("vs16_heart", "aa❤️bb"),
+        ("devanagari", "aaक्षbb"),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, sample) in samples {
+        let mut screen = Terminal::new(80, 10, 64 * 1024);
+        screen.write(b"\x1b[?2027l");
+        screen.write(sample.as_bytes());
+        screen.write(b"\r\n");
+        let l = encode(&[screen.read_row(0).unwrap()]);
+        let s = Stored {
+            seq: 0,
+            flags: l.flags,
+            display_cols: l.display_cols,
+            text: String::from_utf8(l.text).unwrap(),
+            style: l.style,
+        };
+        for cols in [2u16, 3, 4, 5] {
+            let got_reflow = reflow(std::slice::from_ref(&s), cols).len();
+            let got_height = stored_height(&s, cols) as usize;
+            if got_reflow != got_height {
+                mismatches.push(format!("{name} cols={cols}: reflow={got_reflow} vs stored_height={got_height}"));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "reflow vs stored_height disagreed:\n{}", mismatches.join("\n"));
+}

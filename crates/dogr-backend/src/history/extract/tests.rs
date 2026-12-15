@@ -295,3 +295,57 @@ fn the_placement_of_the_mark_survives_a_rebuilt_screen() {
         assert_eq!(got, rig.texts()[exported..], "{name}");
     }
 }
+
+/// Audit #7: `CSI 3J` split across 3+ reads (`"\x1b["`, `"3"`, `"J"`) must still trigger `take_cut()` and
+/// flag a lost pending mark with `CLEAR_BOUNDARY` instead of `GAP_BEFORE` (`Extractor::clears` checks `written`
+/// instead of `joined` when updating `self.carry`).
+#[test]
+fn csi_3j_split_across_three_chunks_triggers_cut_and_clear_boundary() {
+    let mut screen = Terminal::new(10, 4, 64 * 1024);
+    let mut ex = Extractor::origin(&mut screen).unwrap();
+    let mut out = Vec::new();
+    // Create a wrapped line straddling scrollback so the tracked mark sits inside scrollback (`pending_rows > 0`).
+    let long = b"0123456789abcdefghij0123456789abcdefghij0123456789";
+    screen.write(long);
+    ex.run(&mut screen, long, &mut |l| out.push(l));
+    assert!(ex.placement(&screen).pending_rows > 0);
+    assert!(!ex.take_cut());
+
+    for chunk in [&b"\x1b["[..], &b"3"[..], &b"J"[..]] {
+        screen.write(chunk);
+        ex.run(&mut screen, chunk, &mut |l| out.push(l));
+    }
+    assert_eq!(screen.scrollback_rows(), 0, "terminal cleared its scrollback");
+    assert!(ex.take_cut(), "CSI 3J split across 3 chunks must trigger take_cut()");
+
+    let after = b"\r\na1\r\na2\r\na3\r\na4\r\na5\r\n";
+    screen.write(after);
+    ex.run(&mut screen, after, &mut |l| out.push(l));
+    let first_after = out.iter().find(|l| l.text == b"a1").or_else(|| out.first()).unwrap();
+    assert_ne!(first_after.flags & flags::CLEAR_BOUNDARY, 0, "got flags={:#x}", first_after.flags);
+    assert_eq!(first_after.flags & flags::GAP_BEFORE, 0, "CSI 3J must not be mislabeled as GAP_BEFORE");
+}
+
+/// Audit #17: steady-state `CSI 3J` when the mark already sits on active row 0 still cleared scrollback, so the
+/// next stored line must carry `flags::CLEAR_BOUNDARY` as documented on `history::flags::CLEAR_BOUNDARY`.
+#[test]
+fn csi_3j_with_mark_on_active_screen_sets_clear_boundary_on_next_line() {
+    let mut screen = Terminal::new(40, 4, 64 * 1024);
+    let mut ex = Extractor::origin(&mut screen).unwrap();
+    let mut out = Vec::new();
+    let before = b"b1\r\nb2\r\nb3\r\nb4\r\nb5\r\n";
+    screen.write(before);
+    ex.run(&mut screen, before, &mut |l| out.push(l));
+    assert_eq!(ex.placement(&screen).pending_rows, 0);
+
+    let clr = b"\x1b[H\x1b[2J\x1b[3J";
+    screen.write(clr);
+    ex.run(&mut screen, clr, &mut |l| out.push(l));
+    assert!(ex.take_cut());
+
+    let after = b"c1\r\nc2\r\nc3\r\nc4\r\nc5\r\n";
+    screen.write(after);
+    ex.run(&mut screen, after, &mut |l| out.push(l));
+    let c1 = out.iter().find(|l| l.text == b"c1").unwrap();
+    assert_ne!(c1.flags & flags::CLEAR_BOUNDARY, 0, "expected CLEAR_BOUNDARY after clear, got {:#x}", c1.flags);
+}

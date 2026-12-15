@@ -135,3 +135,25 @@ fn the_wrong_screen_gives_nothing() {
     t.write(b"\x1b[?1049h");
     assert!(t.checkpoint_primary(0).is_empty());
 }
+
+/// Audit #8: entering alt screen via mode 47 (no DECSC saved) must not lose the primary cursor when
+/// `checkpoint_hidden_primary` switches back (`?1049l` executes DECRC and resets the cursor to row 0).
+#[test]
+fn hidden_primary_checkpoint_under_mode_47_preserves_primary_cursor() {
+    let mut t = Terminal::new(40, 10, 64 * 1024);
+    t.write(b"line1\r\nline2\r\nline3\r\nhello");
+    let expected_row = t.cursor_screen_row();
+    assert_eq!(expected_row, 3);
+    t.write(b"\x1b[?47hALT_CONTENT");
+    assert!(t.alt_screen());
+
+    let primary_payload = t.checkpoint_hidden_primary(0).unwrap();
+    let mut rebuilt = Terminal::new(40, 10, 64 * 1024);
+    rebuilt.write(&primary_payload);
+    assert_eq!(
+        rebuilt.cursor_screen_row(),
+        expected_row,
+        "checkpoint_hidden_primary ran DECRC via ?1049l and reset primary cursor from row {expected_row} to {}",
+        rebuilt.cursor_screen_row()
+    );
+}

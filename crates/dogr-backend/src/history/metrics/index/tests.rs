@@ -83,3 +83,30 @@ fn two_histories_never_share_an_index_even_when_their_segments_start_at_the_same
     assert_eq!(cache.get(2, 0).lock().len(), 0);
     assert!(!Arc::ptr_eq(&a, &b));
 }
+
+/// Audit #21: `IndexCache::get` enforces the budget before `SegIndex::extend` grows the newly inserted slot, and
+/// `Slot::grew` never evicts older entries, so sequential builds overshoot the budget and stay over it once idle.
+#[test]
+fn cache_stays_within_budget_after_extend_grows_slot() {
+    let scratch = Scratch::new();
+    let opts = crate::history::Options { segment_bytes: 12_000, ..small() };
+    let history = filled(&scratch, opts, 3000, mixed);
+    let view = history.disk_view();
+    assert!(view.starts.len() >= 2, "expected multiple segments, got {:?}", view.starts);
+
+    let (seg0, seg1) = (view.starts[0], view.starts[1]);
+    let seg2 = view.starts.get(2).copied().unwrap_or(view.end);
+    let seg0_bytes = ((seg1 - seg0) as usize) * 4;
+    let seg1_bytes = ((seg2 - seg1) as usize) * 4;
+    let budget = seg0_bytes.max(seg1_bytes) + 64;
+    assert!(seg0_bytes + seg1_bytes > budget);
+
+    let cache = IndexCache::new(budget);
+    for (seg, limit) in [(seg0, seg1), (seg1, seg2)] {
+        let slot = cache.get(1, seg);
+        let mut idx = slot.lock();
+        idx.extend(&view.dir, limit, limit).unwrap();
+        slot.grew(&idx);
+    }
+    assert!(cache.used() <= budget, "cache used {} bytes after idle extend, over budget {budget}", cache.used());
+}

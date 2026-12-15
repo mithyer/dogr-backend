@@ -343,3 +343,37 @@ fn a_stored_line_counts_like_its_blob_says() {
     let broken = Stored { style: vec![9, 9], ..line };
     assert_eq!(stored_height(&broken, 5), 2, "an unreadable blob counts the line as narrow");
 }
+
+/// Audit #20a: `make_room` marks older passes cancelled without waiting for them to stop before spawning a new
+/// thread, so rapid multi-width asks during a window drag exceed `MAX_PASSES` concurrently.
+#[test]
+fn rapid_width_asks_never_exceed_max_passes() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, slow(IndexCache::new(INDEX_BYTES), 40, 5000), 4096, mixed);
+    let mut peak = 0;
+    for cols in 40..52u16 {
+        let _ = history.metrics().ask(&history, cols, Duration::ZERO);
+        peak = peak.max(history.metrics().running());
+    }
+    until("passes to finish", || history.metrics().running() == 0);
+    assert!(peak <= MAX_PASSES, "peak concurrent passes was {peak}, exceeding MAX_PASSES ({MAX_PASSES})");
+}
+
+/// Audit #20b: `cell()` refuses to evict running widths and only evicts at most one idle entry (`if`, not
+/// `while`), so once a burst pushes `widths.len()` past `MAX_WIDTHS` it stays above the cap permanently.
+#[test]
+fn cached_widths_return_to_max_widths_after_burst() {
+    let scratch = Scratch::new();
+    let history = filled(&scratch, slow(IndexCache::new(INDEX_BYTES), 30, 5000), 2048, mixed);
+    for cols in 40..52u16 {
+        let _ = history.metrics().ask(&history, cols, Duration::ZERO);
+    }
+    until("burst passes to stop", || history.metrics().running() == 0);
+    for cols in 40..52u16 {
+        assert!(matches!(history.metrics().ask(&history, cols, Duration::from_secs(5)), Answer::Ready(_)));
+    }
+    // Asking for one more width after everything is idle still leaves 12 cached widths (> MAX_WIDTHS = 8).
+    assert!(matches!(history.metrics().ask(&history, 52, Duration::from_secs(5)), Answer::Ready(_)));
+    let cached = (40..=52u16).filter(|&c| history.metrics().peek(&history, c).is_some()).count();
+    assert!(cached <= MAX_WIDTHS, "{cached} widths remained cached, exceeding MAX_WIDTHS ({MAX_WIDTHS})");
+}

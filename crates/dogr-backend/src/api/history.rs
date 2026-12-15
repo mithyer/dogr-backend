@@ -374,5 +374,8 @@ pub(super) async fn terminal_history_copy(core: Ctx<'_>, p: HistoryCopyParams) -
     Ok(HistoryCopyResult { text })
 }
 
+mod search;
+pub(super) use search::terminal_history_search;
+
 #[cfg(test)]
 mod tests;

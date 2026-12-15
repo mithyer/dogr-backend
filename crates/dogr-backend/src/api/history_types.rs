@@ -1,7 +1,8 @@
-//! Params and results of `terminal.history.metrics`, `terminal.history.fetch` and `terminal.history.copy`
-//! (`docs/dogr-backend/api.md` 4.1 to 4.3).
+//! Params and results of `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy` and
+//! `terminal.history.search` (`docs/dogr-backend/api.md` 4.1 to 4.3 and 7).
 
 use crate::history::pager::Anchor;
+use crate::history::search::{Cursor, Hit};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -201,4 +202,39 @@ pub struct HistoryCopyParams {
 pub struct HistoryCopyResult {
     /// The text: rows of one line joined, a newline between lines. A start after the end is swapped.
     pub text: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistorySearchParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in
+    /// either case: the rule of the viewer's own search, so a match found here is one the viewer finds.
+    pub query: String,
+    /// Only matches before this place, which is the `next_before` of the call before. Default: from the newest line.
+    pub before: Option<Cursor>,
+    /// The most matches to return, at most 1,000. Default 200. `0` returns none and only counts (`found`).
+    pub limit: Option<u32>,
+    /// The most lines the call may move through, at least 1: the size of a window of the search. The search of a
+    /// window that found nothing more is `done: false` with a `next_before`, which starts the next window. Default:
+    /// no range of its own, only the limit on the text one call reads.
+    pub scan_lines: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct HistorySearchResult {
+    /// The matches, newest first; in a line, the one nearer its end first. At most `limit`.
+    pub items: Vec<Hit>,
+    /// With `limit: 0`: the matches the call's range held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<u64>,
+    /// Where the search goes on: send it as `before`. Left out when `done`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<Cursor>,
+    /// How many lines the call moved through, counted the way `scan_lines` is. A call that stopped short of its
+    /// `scan_lines` (it read as much text as it may, or it found a full page) is continued with what is left.
+    pub scanned_lines: u64,
+    /// The search reached the oldest line and there is no match more than `limit`. Not `done` with fewer than
+    /// `limit` items: the call stopped at the end of its range or its text limit, ask again from `next_before`.
+    pub done: bool,
 }

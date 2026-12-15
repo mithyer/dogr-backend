@@ -80,6 +80,28 @@
         ],
         "type": "object"
       },
+      "Cursor": {
+        "description": "A place in the lines: matches that start before this byte of this line, or in an older line.",
+        "properties": {
+          "byte_offset": {
+            "description": "A byte of the line's text. Matches that start at or after it are not wanted; 0 wants none of the line.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "The line.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "byte_offset"
+        ],
+        "type": "object"
+      },
       "Display": {
         "description": "What a viewer's own terminal looks like, reported by the client.",
         "properties": {
@@ -694,6 +716,53 @@
         ],
         "type": "object"
       },
+      "HistorySearchResult": {
+        "properties": {
+          "done": {
+            "description": "The search reached the oldest line and there is no match more than `limit`. Not `done` with fewer than\n`limit` items: the call stopped at the end of its range or its text limit, ask again from `next_before`.",
+            "type": "boolean"
+          },
+          "found": {
+            "description": "With `limit: 0`: the matches the call's range held.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "The matches, newest first; in a line, the one nearer its end first. At most `limit`.",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": "array"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the search goes on: send it as `before`. Left out when `done`."
+          },
+          "scanned_lines": {
+            "description": "How many lines the call moved through, counted the way `scan_lines` is. A call that stopped short of its\n`scan_lines` (it read as much text as it may, or it found a full page) is continued with what is left.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "scanned_lines",
+          "done"
+        ],
+        "type": "object"
+      },
       "HistoryState": {
         "description": "What the core saw when it was asked for the counts.",
         "oneOf": [
@@ -825,6 +894,54 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "Hit": {
+        "description": "One match, with what a viewer needs to show it and to jump to it.",
+        "properties": {
+          "byte_end": {
+            "description": "Where the match ends in the line's text, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "byte_start": {
+            "description": "Where the match starts in the line's text, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview": {
+            "description": "The text around the match, ready to show: a few characters before it and after it, with `…` where the line\ngoes on.",
+            "type": "string"
+          },
+          "preview_end": {
+            "description": "Where the match ends in `preview`, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview_start": {
+            "description": "Where the match starts in `preview`, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "The line the match is in.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "byte_start",
+          "byte_end",
+          "preview",
+          "preview_start",
+          "preview_end"
+        ],
         "type": "object"
       },
       "HolderInfo": {
@@ -4262,6 +4379,125 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/HistoryCopyResult"
+        }
+      }
+    },
+    {
+      "description": "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "cancelled"
+          },
+          "message": "cancelled"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.search",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Only matches before this place, which is the `next_before` of the call before. Default: from the newest line.",
+          "name": "before",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only matches before this place, which is the `next_before` of the call before. Default: from the newest line."
+          }
+        },
+        {
+          "description": "The most matches to return, at most 1,000. Default 200. `0` returns none and only counts (`found`).",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "The most matches to return, at most 1,000. Default 200. `0` returns none and only counts (`found`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+          "name": "query",
+          "required": true,
+          "schema": {
+            "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The most lines the call may move through, at least 1: the size of a window of the search. The search of a\nwindow that found nothing more is `done: false` with a `next_before`, which starts the next window. Default:\nno range of its own, only the limit on the text one call reads.",
+          "name": "scan_lines",
+          "required": false,
+          "schema": {
+            "description": "The most lines the call may move through, at least 1: the size of a window of the search. The search of a\nwindow that found nothing more is `done: false` with a `next_before`, which starts the next window. Default:\nno range of its own, only the limit on the text one call reads.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistorySearchResult"
         }
       }
     },

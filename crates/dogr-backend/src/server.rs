@@ -25,7 +25,10 @@ struct Cancellation {
 impl Cancellation {
     fn for_request(request: &Value) -> Option<Arc<Self>> {
         let send = request["method"] == "terminal.send";
-        (send || (request["method"] == "terminal.run" && request["params"]["wait"] == true))
+        // A search reads on a blocking thread, which asks `cancel_probe` between two reads.
+        (send
+            || request["method"] == "terminal.history.search"
+            || (request["method"] == "terminal.run" && request["params"]["wait"] == true))
             .then(|| Arc::new(Self { send, cancelled: tokio::sync::watch::Sender::new(false) }))
     }
 
@@ -40,6 +43,15 @@ pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     } else {
         Ok(())
     }
+}
+
+/// A way for work on another thread to ask whether the request it works for was cancelled (or its caller left).
+///
+/// Call it on the request's own task, then move the result to the thread. A call that cannot be cancelled gets one
+/// that always answers `false`.
+pub(crate) fn cancel_probe() -> impl Fn() -> bool + Send + Sync + 'static {
+    let cancellation = CANCEL_ON_DISCONNECT.try_with(Arc::clone).ok();
+    move || cancellation.as_ref().is_some_and(|c| *c.cancelled.borrow())
 }
 
 pub(crate) fn cancelled() -> RpcError {

@@ -9,6 +9,7 @@ pub mod ckpt;
 pub mod extract;
 pub mod limits;
 pub mod line;
+pub mod live;
 pub mod pager;
 pub mod recover;
 pub mod reflow;

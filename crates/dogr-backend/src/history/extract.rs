@@ -324,7 +324,7 @@ impl Extractor {
             lines.pop();
         }
         for mut line in lines {
-            line.flags |= std::mem::take(&mut self.pending);
+            line.flags |= std::mem::take(&mut self.pending) | cluster_flag(screen, &line);
             emit(line);
         }
     }
@@ -408,7 +408,7 @@ impl Extractor {
             rows.push(row);
             if !wraps {
                 let mut line = encode(&rows);
-                line.flags |= std::mem::take(&mut self.pending);
+                line.flags |= std::mem::take(&mut self.pending) | cluster_flag(screen, &line);
                 emit(line);
                 rows.clear();
             }
@@ -417,6 +417,28 @@ impl Extractor {
             screen.move_tracked(&self.mark, done);
         }
     }
+}
+
+/// The flag that says a line was read from a screen that does not cluster graphemes.
+///
+/// * `screen` - the screen the line was read from.
+/// * `line` - the line just encoded.
+///
+/// Returns [`flags::NO_CLUSTER`] when mode 2027 is off and the text has anything outside ASCII (an ASCII cell is the
+/// same either way), else 0. The mode is read when the line is exported, not when it was printed: a program that
+/// switches it in the middle of a screenful gets the last setting for all of it.
+// TEST: history/extract/tests.rs[a_line_read_with_clustering_off_says_so]
+fn cluster_flag(screen: &Screen, line: &Line) -> u16 {
+    if !screen.dec_mode(2027) && !line.text.is_ascii() { flags::NO_CLUSTER } else { 0 }
+}
+
+/// The screen row a placement points at on a screen holding exactly the scrollback it was counted against.
+///
+/// * `screen` - the screen, on its primary buffer.
+/// * `place` - what [`Extractor::placement`] returned.
+fn row_of(screen: &Screen, place: Placement) -> u32 {
+    let sb = screen.scrollback_rows();
+    if place.pending_rows > 0 { sb.saturating_sub(place.pending_rows) } else { sb + place.ref_row }
 }
 
 #[cfg(test)]

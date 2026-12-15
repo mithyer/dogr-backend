@@ -120,7 +120,10 @@ fn reflow_and_stored_height_agree_when_source_disabled_mode_2027() {
         screen.write(b"\x1b[?2027l");
         screen.write(sample.as_bytes());
         screen.write(b"\r\n");
-        let l = encode(&[screen.read_row(0).unwrap()]);
+        let mut read = Vec::new();
+        extractor.finish(&mut screen, &mut |line| read.push(line));
+        let l = read.remove(0);
+        assert_eq!(l.flags & flags::NO_CLUSTER, flags::NO_CLUSTER, "{name}: the line says clustering was off");
         let s = Stored {
             seq: 0,
             flags: l.flags,

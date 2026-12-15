@@ -46,7 +46,16 @@ pub fn reflow(lines: &[Stored], cols: u16) -> Vec<VisualRow> {
     for l in lines {
         paint(&mut bytes, l);
         // A line ends with a hard newline, so the next one starts a row of its own (a line that fills the last
+    // The scratch terminal clusters graphemes (mode 2027 on). A line read from a screen that did not has its cells
+    // split differently, and its width bitmap and `stored_height` follow them, so the mode is switched to match the
+    // line before it is painted.
+    let mut clustering = true;
         // column wraps only when more text follows it).
+        let wants = l.flags & flags::NO_CLUSTER == 0;
+        if wants != clustering {
+            bytes.extend_from_slice(if wants { b"\x1b[?2027h" } else { b"\x1b[?2027l" });
+            clustering = wants;
+        }
         bytes.extend_from_slice(b"\r\n");
     }
     screen.write(&bytes);

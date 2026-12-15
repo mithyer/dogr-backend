@@ -245,6 +245,77 @@ fn rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them(
 }
 
 #[test]
+fn a_line_read_with_clustering_off_says_so() {
+    let mut rig = Rig::new(20, 3, 1 << 20);
+    // ASCII reads the same either way; a joined emoji does not. Mode 2027 is on until the program turns it off.
+    // A line is read when it scrolls off, so the first two leave the screen before the mode is switched off.
+    rig.feed("plain\r\n\u{1f468}\u{200d}\u{1f469}\r\n\r\n\r\n\r\n".as_bytes(), 512);
+    rig.feed("\x1b[?2027lplain\r\n\u{1f468}\u{200d}\u{1f469}\r\n\r\n\r\n\r\n".as_bytes(), 512);
+    let said: Vec<(&str, u16)> = rig
+        .lines
+        .iter()
+        .filter(|l| !l.text.is_empty())
+        .map(|l| (if l.text.is_ascii() { "ascii" } else { "joined" }, l.flags & flags::NO_CLUSTER))
+        .collect();
+    assert_eq!(said, [("ascii", 0), ("joined", 0), ("ascii", 0), ("joined", flags::NO_CLUSTER)]);
+}
+
+/// A screen as a planned restart brings it back: the snapshot of `screen`, restored.
+fn restored(screen: &Terminal) -> Terminal {
+    Terminal::restore(&screen.snapshot().unwrap(), 1 << 20).unwrap()
+}
+
+#[test]
+fn a_carried_mark_lands_where_it_was_on_the_restored_screen_also_behind_the_alternate_one() {
+    // An old screen painted above the mark, then output that scrolls both into scrollback: the primary screen.
+    let mut screen = Terminal::new(10, 4, 1 << 20);
+    screen.write(b"old 1\r\nold 2\r\n");
+    let mut extractor = Extractor::at_cursor(&mut screen).unwrap();
+    let mut lines = Vec::new();
+    screen.write(b"new 1\r\nnew 2\r\nnew 3\r\nnew 4\r\nnew 5\r\n");
+    extractor.run(&mut screen, b"", &mut |l| lines.push(l));
+    let (row, entry) = (extractor.row(&screen).unwrap(), extractor.placement(&screen));
+    let carried = extractor.carried(&screen, None).unwrap();
+    assert_eq!((carried.place, carried.painted, carried.alt), (entry, true, false));
+
+    let mut after = restored(&screen);
+    let continued = Extractor::continued(&mut after, carried).unwrap();
+    assert_eq!(continued.row(&after), Some(row), "the mark is where it was");
+    assert!(continued.painted_above(&after), "and the old screen is still told apart");
+
+    // The program goes to the alternate screen: its rows hide the mark, so the place before the switch is given.
+    screen.write(b"\x1b[?1049hALT");
+    assert!(extractor.carried(&screen, None).is_none(), "without the place before the switch there is nothing to keep");
+    let carried = extractor.carried(&screen, Some(entry)).unwrap();
+    assert_eq!((carried.place, carried.painted, carried.alt), (entry, true, true));
+    let mut behind = restored(&screen);
+    assert!(behind.alt_screen());
+    let mut waiting = Extractor::continued(&mut behind, carried).unwrap();
+    assert_eq!(
+        waiting.carried(&behind, Some(entry)).unwrap(),
+        carried,
+        "a second restart while waiting keeps the same"
+    );
+    let mut exported = Vec::new();
+    waiting.run(&mut behind, b"", &mut |l| exported.push(l));
+    assert!(exported.is_empty(), "nothing is exported while the program is on the alternate screen");
+    behind.write(b"\x1b[?1049l");
+    waiting.run(&mut behind, b"\x1b[?1049l", &mut |l| exported.push(l));
+    assert_eq!(waiting.row(&behind), Some(row), "the mark is placed when the program leaves");
+    assert!(waiting.painted_above(&behind));
+    assert!(exported.is_empty(), "the rows behind the alternate screen are not exported again");
+
+    // A resize while it waits reflows the screen behind: the place means nothing any more.
+    let mut behind = restored(&screen);
+    let mut waiting = Extractor::continued(&mut behind, carried).unwrap();
+    waiting.lose_place();
+    behind.write(b"\x1b[?1049l");
+    waiting.run(&mut behind, b"", &mut |l| exported.push(l));
+    assert_eq!(waiting.row(&behind), Some(behind.scrollback_rows()), "the top of the active screen");
+    assert_eq!(waiting.pending & flags::GAP_BEFORE, flags::GAP_BEFORE, "and lines may be missing");
+}
+
+#[test]
 fn a_noted_gap_flags_the_next_line_only() {
     let mut rig = Rig::new(10, 3, 1 << 20);
     rig.extractor.mark_gap();

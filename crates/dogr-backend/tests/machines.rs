@@ -196,7 +196,7 @@ fn an_ssh_connection_failure_does_not_try_the_windows_line() {
         let args = if via {
             vec!["--json", "machine", "add", "--via", &wrapper, "--name", "offline"]
         } else {
-            s.env.push(("DGRN_SSH".into(), wrapper.clone()));
+            s.env.push(("DGRN_SSH".into(), wrapper));
             vec!["--json", "machine", "add", "offline"]
         };
         let (_, error) = s.err(&args);

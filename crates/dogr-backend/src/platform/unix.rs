@@ -383,14 +383,11 @@ fn display_is_live(display: &str, sockets: &Path) -> bool {
     let number = rest.split('.').next().unwrap_or(rest);
     let Ok(number) = number.parse::<u32>() else { return true };
     let path = sockets.join(format!("X{number}"));
-    if socket_is_live(&path, false) {
-        return true;
-    }
+    // The abstract-namespace socket is tried only when the first probe failed, and only on Linux.
+    let live = socket_is_live(&path, false);
     #[cfg(target_os = "linux")]
-    if socket_is_live(&path, true) {
-        return true;
-    }
-    false
+    let live = live || socket_is_live(&path, true);
+    live
 }
 
 /// Whether the Wayland compositor accepts connections at its socket.

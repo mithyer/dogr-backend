@@ -849,7 +849,8 @@ fn hex_decode<const N: usize>(s: &str) -> io::Result<[u8; N]> {
         _ => None,
     };
     let mut out = [0u8; N];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+    // The length check above makes `bytes` exactly `N` pairs long, so `as_chunks` leaves no remainder.
+    for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
         let (Some(hi), Some(lo)) = (nibble(pair[0]), nibble(pair[1])) else {
             return Err(invalid_data("invalid hex digit"));
         };

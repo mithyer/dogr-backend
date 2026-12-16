@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub const HEADER_LEN: u64 = 16;
 /// Bytes of one `.idx` record.
 pub const RECORD_LEN: u64 = 24;
+/// `RECORD_LEN` as a `usize`, the const-generic chunk size of `slice::as_chunks` when records are decoded.
+const RECORD_SIZE: usize = RECORD_LEN as usize;
 
 const MAGIC: [u8; 4] = *b"DGRH";
 const VERSION: u16 = 1;
@@ -536,7 +538,8 @@ pub fn read_shapes(dir: &Path, seg: u64, lo: u64, hi: u64) -> io::Result<Vec<Sha
     idx.seek(SeekFrom::Start(HEADER_LEN + (lo - seg) * RECORD_LEN))?;
     let mut raw = vec![0u8; ((hi - lo) * RECORD_LEN) as usize];
     idx.read_exact(&mut raw)?;
-    let records: Vec<Record> = raw.chunks_exact(RECORD_LEN as usize).map(Record::decode).collect();
+    // `raw` holds a whole number of records (`read_exact` above), so `as_chunks` leaves no remainder.
+    let records: Vec<Record> = raw.as_chunks::<RECORD_SIZE>().0.iter().map(|r| Record::decode(r.as_slice())).collect();
     // The blobs of the lines with wide cells are read in one call, from the first of them to the last.
     let wide = |r: &&Record| r.flags & flags::HAS_WIDE != 0;
     let mut style = Vec::new();
@@ -568,7 +571,8 @@ fn read_segment(dir: &Path, seg: u64, lo: u64, hi: u64) -> io::Result<Vec<Stored
     idx.seek(SeekFrom::Start(HEADER_LEN + (lo - seg) * RECORD_LEN))?;
     let mut raw = vec![0u8; ((hi - lo) * RECORD_LEN) as usize];
     idx.read_exact(&mut raw)?;
-    let records: Vec<Record> = raw.chunks_exact(RECORD_LEN as usize).map(Record::decode).collect();
+    // `raw` holds a whole number of records (`read_exact` above), so `as_chunks` leaves no remainder.
+    let records: Vec<Record> = raw.as_chunks::<RECORD_SIZE>().0.iter().map(|r| Record::decode(r.as_slice())).collect();
     // Lines are contiguous in `.text`: read them with one call.
     let (first, last) = (&records[0], &records[records.len() - 1]);
     let mut text = vec![0u8; (last.ends().0 - u64::from(first.text_off)) as usize];

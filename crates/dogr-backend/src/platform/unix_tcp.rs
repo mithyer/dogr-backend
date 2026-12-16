@@ -82,7 +82,8 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
-    for (dst, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    // The length check above makes the text exactly 32 pairs long, so `as_chunks` leaves no remainder.
+    for (dst, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
         let s = std::str::from_utf8(pair).ok()?;
         *dst = u8::from_str_radix(s, 16).ok()?;
     }

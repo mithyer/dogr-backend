@@ -8,8 +8,8 @@ Non-Cargo inputs are checked in so regeneration doesn't depend on a license serv
 - `simdutf.txt`, `highway.txt`, `wuffs.txt`: the libraries built into libghostty-vt, at the versions pinned by Ghostty.
 - `zig.txt`: Zig 0.17.1 compiler_rt.
 - `uucode*.txt`: [uucode at 1fb73433bba5d93366c57f23ff2e9d7939746500](https://github.com/jacobsandlund/uucode/tree/1fb73433bba5d93366c57f23ff2e9d7939746500), its `LICENSE.md` and both files in `licenses/`. Include the Hoehrmann decoder notice conservatively alongside the Unicode tables; both are part of the imported module.
-- `musl.txt`: [musl v1.2.5 COPYRIGHT](https://github.com/ifduyue/musl/blob/v1.2.5/COPYRIGHT). Rust 1.95.0's `src/ci/docker/scripts/musl.sh` and `musl-toolchain.sh` select 1.2.5 with security patches for the release Linux targets. The patches do not replace its license.
-- `rust.txt`: Rust 1.95.0's installed `share/doc/rust/COPYRIGHT-library.html`, converted to plain text, followed by `library/compiler-builtins/LICENSE.txt` from the same toolchain's rust-src. These cover the standard library and compiler runtime, which Cargo.lock does not list.
+- `musl.txt`: [musl v1.2.5 COPYRIGHT](https://github.com/ifduyue/musl/blob/v1.2.5/COPYRIGHT). Rust 1.100.1's `src/ci/docker/scripts/musl.sh` and `musl-toolchain.sh` select 1.2.5 with security patches for the release Linux targets. The patches do not replace its license.
+- `rust.txt`: Rust 1.100.1's installed `share/doc/rust/COPYRIGHT-library.html`, converted to plain text (a two-line header naming the version and the page, then every paragraph and every `<pre>` license text with HTML entities decoded and trailing spaces removed), followed by `library/compiler-builtins/LICENSE.txt` of the tag `1.100.1` (byte-identical in 1.95.0 and 1.100.1). These cover the standard library and compiler runtime, which Cargo.lock does not list. When the Rust version moves, redo the conversion from the new toolchain's page and check that all its `<pre>` blocks are in the text.
 
 Windows archives also carry Microsoft's ConPTY LICENSE and NOTICE from `distribution/windows/`, checked against the pinned package by `scripts/fetch-conpty.ps1`.
 

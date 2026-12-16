@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RUST_TOOLCHAIN: 1.95.0
+  RUST_TOOLCHAIN: 1.100.1
   IS_TAG: ${{ github.ref_type == 'tag' }}
 
 jobs:

@@ -14,7 +14,7 @@ jq -r '.packages[] | select(.source != null) | "\(.name) \(.version)\t\(.license
         highway:"Highway, in libghostty-vt (BSD-3-Clause, or Apache-2.0)" wuffs:"Wuffs, in libghostty-vt (MIT, or Apache-2.0)" \
         zig:"Zig's compiler_rt (MIT)" uucode:"uucode (MIT), 1fb73433bba5d93366c57f23ff2e9d7939746500" \
         uucode-unicode:"uucode Unicode data (Unicode-3.0)" uucode-utf8:"uucode UTF-8 decoder (MIT)" \
-        musl:"musl 1.2.5, statically linked on Linux (MIT and BSD)" rust:"Rust 1.95.0 standard library and compiler runtime"; do
+        musl:"musl 1.2.5, statically linked on Linux (MIT and BSD)" rust:"Rust 1.100.1 standard library and compiler runtime"; do
         printf '\n==== %s\n\n' "${part#*:}"
         cat "distribution/notices/${part%%:*}.txt"
     done

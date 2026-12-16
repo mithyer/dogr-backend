@@ -4256,7 +4256,7 @@
           "schema": {
             "description": "The most the page may cost a viewer that keeps it, at least 1, counted as `docs/dogr-backend/api.md` 4.3 says\n(64 bytes a row, 48 a run, the text, and a link's text each time a run uses it). A page over it is cut at the\nend away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the\nnext call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.\nA core older than the feature `history_fetch_options` ignores it.",
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"

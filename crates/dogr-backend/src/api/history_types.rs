@@ -96,6 +96,8 @@ pub struct HistoryFetchParams {
     /// end away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the
     /// next call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.
     /// A core older than the feature `history_fetch_options` ignores it.
+    // TEST: tests/history_fetch.rs[the_schema_says_a_budget_is_at_least_one_byte]
+    #[schemars(range(min = 1))]
     pub max_bytes: Option<u32>,
     /// Only the text: no styles and no links. Every row is one run of style 0 (the default style, the only entry of
     /// `styles`; an empty row has no run), and `links` is empty. For a search preview or a copy, which need no colors; it also costs far less

@@ -107,7 +107,9 @@ pub enum Keep {
     Newest,
     /// The first rows: a page of the rows below an anchor (`after`).
     Oldest,
-    /// The rows around this one, as many above as below: a page centered on a row (`around`).
+    /// The rows around this one: a page centered on a row (`around`). It grows a row above and then a row below in
+    /// turn; a side stops at the first row it cannot afford and the other goes on, so the two sides can differ.
+    // TEST: api/history_wire/tests.rs[a_page_over_its_budget_keeps_the_rows_nearest_the_place_asked_for]
     Around(usize),
 }
 
@@ -119,7 +121,7 @@ pub enum Keep {
 ///   asked for is never empty and a viewer that pages always moves on.
 ///
 /// Returns the range of the rows that stay; empty only when there are no rows.
-// TEST: api/history_wire/tests.rs[a_page_over_its_budget_keeps_the_rows_nearest_the_place_asked_for]
+// TEST: api/history_wire/tests.rs[a_page_over_its_budget_keeps_the_rows_nearest_the_place_asked_for, an_around_page_grows_a_side_until_its_next_row_is_too_dear_and_the_other_side_goes_on]
 pub fn fit(costs: &[usize], keep: Keep, max: usize) -> Range<usize> {
     let n = costs.len();
     if n == 0 {
@@ -134,7 +136,10 @@ pub fn fit(costs: &[usize], keep: Keep, max: usize) -> Range<usize> {
     let mut used = costs[start..end].iter().sum::<usize>();
     loop {
         let mut grew = false;
-        // Around grows both ways, a row above and then a row below, so the row asked for stays in the middle.
+        // Around grows both ways, a row above and then a row below, so the row asked for stays near the middle while
+        // both sides fit. Each side stops by itself at a row it cannot afford, so when one side is stuck the other side
+        // takes the rest of the budget: the sides can differ (documented in api.md 4.3, so do not "fix" this to a
+        // symmetric cut without changing the document and the schema text).
         if keep != Keep::Oldest && start > 0 && used + costs[start - 1] <= max {
             start -= 1;
             used += costs[start];

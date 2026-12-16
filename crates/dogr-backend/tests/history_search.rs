@@ -259,5 +259,5 @@ fn matches_say_their_row_in_the_scrollbar_and_the_wrapped_row_they_start_in() {
         }
         assert_eq!(seen, 1200, "two a line, at {cols} columns");
     }
-    assert_eq!(refused(&mut c, &t, json!({"query": "needle", "cols": 1})), "invalid_params");
+    assert_eq!(refused(&mut c, &t, json!({"query": "needle", "cols": 0})), "invalid_params");
 }

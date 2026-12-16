@@ -274,3 +274,32 @@ fn a_history_that_changed_under_the_read_is_an_error() {
     let c = Short(Corpus::new(0, 10));
     assert!(search(&c, c.0.bounds(), &ask("err"), &|| false).is_err());
 }
+
+/// Audit #15: when the oldest segment is evicted between chunk reads during a multi-chunk reverse scan, search
+/// should keep the matches already found in newer chunks and finish at the oldest surviving line instead of
+/// failing the entire call with an I/O error.
+#[test]
+fn eviction_mid_scan_returns_found_hits_instead_of_failing() {
+    struct Evicting {
+        calls: Cell<usize>,
+    }
+    impl Lines for Evicting {
+        fn read(&self, from: u64, to: u64) -> io::Result<Vec<Stored>> {
+            let n = self.calls.get();
+            self.calls.set(n + 1);
+            // First (newest) chunk succeeds with matches; oldest segment is evicted before the second chunk, which
+            // the lines say with `NotFound` (a failing disk is another error, and stays one).
+            if n >= 1 {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "the oldest lines were evicted"));
+            }
+            Ok((from..to)
+                .map(|seq| Stored { seq, flags: 0, display_cols: 6, text: "needle".into(), style: Vec::new() })
+                .collect())
+        }
+    }
+    let lines = Evicting { calls: Cell::new(0) };
+    let res = search(&lines, Bounds { base: 0, end: 400 }, &Request { limit: 500, ..ask("needle") }, &|| false);
+    let outcome = res.expect("eviction of an older segment mid-scan should not discard matches already found");
+    assert!(!outcome.hits.is_empty());
+    assert!(outcome.done);
+}

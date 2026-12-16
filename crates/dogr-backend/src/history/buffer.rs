@@ -159,7 +159,16 @@ impl History {
         let store = Store::open(dir, &opts)?;
         let metrics = Metrics::new(opts.metrics.clone());
         let next = store.next_seq();
-        let cut = std::fs::read_to_string(dir.join(CUT_FILE)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let saved: u64 =
+            std::fs::read_to_string(dir.join(CUT_FILE)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        // A cut can be saved while its last lines are still in RAM, and a crash then leaves a bound past the lines on
+        // disk. The lines stored from here on take those seqs again, and they are new: bring the file down with the
+        // bound, or the next restart would hide them.
+        // TEST: history/tests.rs[stale_cut_file_after_crash_does_not_hide_new_lines_on_second_restart]
+        let cut = saved.min(next);
+        if cut != saved {
+            save_cut(dir, cut);
+        }
         let shared = Arc::new(Shared {
             dir: dir.to_path_buf(),
             opts,
@@ -176,7 +185,7 @@ impl History {
                 failing: false,
                 last_push: Instant::now(),
                 discard: false,
-                cut: cut.min(next),
+                cut,
                 slot: Slot::default(),
                 unlink: false,
             }),
@@ -256,7 +265,11 @@ impl History {
     pub fn wait(&self, timeout: Duration) -> bool {
         let mut inner = self.shared.lock();
         let target = inner.next_seq;
-        if seal(&mut inner, true) {
+        // A backlog that was sealed before may be waiting out the retry of a failed write: wake the writer for it too,
+        // the caller asked for the lines to be on disk now.
+        // TEST: history/tests.rs[wait_wakes_writer_for_sealed_backlog_after_transient_error]
+        let sealed = seal(&mut inner, true);
+        if sealed || inner.disk_next_seq < target {
             self.tx.send(Msg::Wake).ok();
         }
         let end = Instant::now() + timeout;
@@ -315,11 +328,7 @@ impl History {
             return;
         }
         inner.cut = inner.next_seq;
-        let (tmp, file) = (self.shared.dir.join("cut.tmp"), self.shared.dir.join(CUT_FILE));
-        if let Err(e) = std::fs::write(&tmp, inner.cut.to_string()).and_then(|()| std::fs::rename(&tmp, &file)) {
-            // Better to show the old lines again after a restart than to fail the terminal.
-            let _ = writeln!(io::stderr(), "core: history cut not saved in {}: {e}", self.shared.dir.display());
-        }
+        save_cut(&self.shared.dir, inner.cut);
     }
 
     /// Hand a checkpoint of the screen to the writer, without waiting for the disk. The lines exported so far are
@@ -335,8 +344,13 @@ impl History {
         if inner.discard {
             return;
         }
-        // The checkpoint says every line below `next_seq` is exported: they must all reach the writer.
-        seal(&mut inner, true);
+        // The checkpoint says every line below `next_seq` is exported: they must all reach the writer. A resize one
+        // is not written before its time, so its lines go when it is due (the writer seals them then): sealing at
+        // every frame of a drag would write and fsync the lines each time.
+        // TEST: history/tap/tests.rs[resize_drag_within_resize_delay_does_not_flush_each_frame]
+        if kind != Kind::Resize {
+            seal(&mut inner, true);
+        }
         ckpt.committed_next_seq = inner.next_seq;
         inner.slot.offer(ckpt, kind, Instant::now());
         drop(inner);
@@ -450,6 +464,19 @@ impl Drop for History {
     }
 }
 
+/// Write the cut bound of a history folder (a few bytes, replaced whole so a crash leaves the old or the new one).
+///
+/// * `dir` - the history folder.
+/// * `cut` - the oldest seq that reads of the terminal's text start at.
+// TEST: history/tests.rs[a_cut_survives_a_reopen]
+fn save_cut(dir: &Path, cut: u64) {
+    let (tmp, file) = (dir.join("cut.tmp"), dir.join(CUT_FILE));
+    if let Err(e) = std::fs::write(&tmp, cut.to_string()).and_then(|()| std::fs::rename(&tmp, &file)) {
+        // Better to show the old lines again after a restart than to fail the terminal.
+        let _ = writeln!(io::stderr(), "core: history cut not saved in {}: {e}", dir.display());
+    }
+}
+
 /// Turn the open batch into a sealed one. Returns whether there was anything to seal.
 fn seal(inner: &mut Inner, sync: bool) -> bool {
     if inner.open.is_empty() {
@@ -469,6 +496,10 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
     let mut delay = shared.opts.retry_first;
     // A checkpoint was just written: the lines it held back may be written now, so go round without waiting.
     let mut again = false;
+    // Stop was asked: finish what is held back by a checkpoint, then leave. Kept across rounds because a round that
+    // wrote a checkpoint goes on (`again`) with a plain wake-up message, not the stop one.
+    // TEST: history/tests.rs[drop_with_pending_epoch_checkpoint_still_flushes_buffered_lines]
+    let mut stopping = false;
     loop {
         let (failing, deadline) = {
             let inner = shared.lock();
@@ -484,7 +515,7 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             }
         };
-        let stop = matches!(msg, Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected));
+        stopping |= matches!(msg, Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected));
         // The sealed deque, not the message, says what is left to write.
         let (batches, gate, unlink) = {
             let mut inner = shared.lock();
@@ -492,6 +523,11 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
                 drop(inner);
                 std::fs::remove_dir_all(&shared.dir).ok();
                 return;
+            }
+            // A resize checkpoint whose time came counts lines that may still be in the open batch (`checkpoint` does
+            // not hand them over while a drag goes on): they must be on disk before it is written.
+            if inner.slot.deadline().is_some_and(|d| Instant::now() >= d) {
+                seal(&mut inner, true);
             }
             let batches: Vec<Arc<Batch>> = inner.sealed.iter().cloned().collect();
             (batches, inner.slot.gate(), std::mem::take(&mut inner.unlink))
@@ -541,7 +577,7 @@ fn run_writer(shared: &Shared, mut store: Store, rx: &Receiver<Msg>) {
             delay = if ok { shared.opts.retry_first } else { (delay * 2).min(shared.opts.retry_max) };
             shared.progress.notify_all();
         }
-        if stop {
+        if stopping && !again {
             return;
         }
     }

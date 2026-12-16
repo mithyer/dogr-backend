@@ -50,6 +50,20 @@ fn a_wide_character_that_does_not_fit_moves_to_the_next_row() {
 }
 
 #[test]
+fn at_one_column_every_character_has_a_row_of_its_own() {
+    // A one-column terminal drops a wide character and cuts a joined one apart; the rows at 1 keep them whole instead,
+    // a wide one with its spacer, so nothing of the text is lost (Audit #14).
+    let line = stored(3, 40, "a你🇯🇵b\r\n");
+    let rows = reflow(&[line, stored(4, 40, "\r\n")], 1);
+    assert_eq!(texts(&rows), ["a", "你", "🇯🇵", "b", ""]);
+    assert_eq!(rows[1].cells.len(), 2, "a wide character keeps its spacer");
+    let at: Vec<_> = rows.iter().map(|r| (r.seq, r.sub_wrap, r.wrapped_next)).collect();
+    assert_eq!(at, [(3, 0, true), (3, 1, true), (3, 2, true), (3, 3, false), (4, 0, false)]);
+    // A wide character that did not fit at 2 columns left a filler behind: it is no row of its own.
+    assert_eq!(texts(&reflow(&[stored(0, 40, "a你\r\n")], 1)), ["a", "你"]);
+}
+
+#[test]
 fn colors_underline_colors_and_links_survive_a_reflow_at_another_width() {
     let paint =
         "\x1b[1;4:3;58;2;9;8;7;38;5;2;48;2;1;2;3mhello\x1b[0m \x1b]8;;http://x.test/a\x07link\x1b]8;;\x07 end\r\n";
@@ -98,4 +112,48 @@ fn a_byte_is_in_the_row_that_holds_its_character() {
             assert_eq!(sub_wrap_of(&line, 5, byte), None, "{text:?} byte {byte}");
         }
     }
+}
+
+/// Audit #9 (unit): `reflow` always paints into a fresh Ghostty terminal with DEC mode 2027 (grapheme clustering)
+/// enabled. When the source terminal had mode 2027 disabled (`\x1b[?2027l`, e.g. tmux or legacy TUIs), `reflow`
+/// and `stored_height` disagree on the row count of ZWJ emojis, skin-tone sequences, flags, VS16, and Indic clusters.
+#[test]
+fn reflow_and_stored_height_agree_when_source_disabled_mode_2027() {
+    use crate::history::metrics::stored_height;
+
+    let samples = [
+        ("zwj_family", "aa👨‍👩‍👧‍👦bb"),
+        ("skin_tone", "aa👍🏽bb"),
+        ("flag_us", "aa🇺🇸bb"),
+        ("vs16_heart", "aa❤️bb"),
+        ("devanagari", "aaक्षbb"),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, sample) in samples {
+        let mut screen = Terminal::new(80, 10, 64 * 1024);
+        // The line is read the way the core reads it, so it carries what the extractor says of the mode.
+        let mut extractor = crate::history::Extractor::new(&mut screen).unwrap();
+        screen.write(b"\x1b[?2027l");
+        screen.write(sample.as_bytes());
+        screen.write(b"\r\n");
+        let mut read = Vec::new();
+        extractor.finish(&mut screen, &mut |line| read.push(line));
+        let l = read.remove(0);
+        assert_eq!(l.flags & flags::NO_CLUSTER, flags::NO_CLUSTER, "{name}: the line says clustering was off");
+        let s = Stored {
+            seq: 0,
+            flags: l.flags,
+            display_cols: l.display_cols,
+            text: String::from_utf8(l.text).unwrap(),
+            style: l.style,
+        };
+        for cols in [2u16, 3, 4, 5] {
+            let got_reflow = reflow(std::slice::from_ref(&s), cols).len();
+            let got_height = stored_height(&s, cols) as usize;
+            if got_reflow != got_height {
+                mismatches.push(format!("{name} cols={cols}: reflow={got_reflow} vs stored_height={got_height}"));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "reflow vs stored_height disagreed:\n{}", mismatches.join("\n"));
 }

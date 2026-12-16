@@ -109,7 +109,8 @@ pub struct Store {
 
 impl Store {
     /// Open the history folder (creating it, private to the user), cut a torn tail off the newest segment and drop
-    /// segments that hold no complete line. No file is created until the first line is appended.
+    /// segments that hold no complete line (the last one left is kept: it remembers the count). No file is created
+    /// until the first line is appended.
     ///
     /// * `dir` - the terminal's history folder.
     /// * `opts` - segment size.
@@ -130,8 +131,14 @@ impl Store {
         while let Some(&last) = starts.last() {
             let records = cut_back(dir, last)?;
             if records == 0 {
-                for ext in ["idx", "text", "style"] {
-                    remove_if_there(&path(dir, last, ext))?;
+                // The only segment left stays on disk even with no line: its name is all that remembers where the
+                // count goes on (a folder with no segment starts again at 0, which a second crash before the next
+                // line would show). The next segment started at that seq replaces its files.
+                // TEST: history/tests.rs[double_crash_after_cut_to_only_segment_preserves_next_seq]
+                if starts.len() > 1 {
+                    for ext in ["idx", "text", "style"] {
+                        remove_if_there(&path(dir, last, ext))?;
+                    }
                 }
                 starts.pop();
                 next_seq = last;

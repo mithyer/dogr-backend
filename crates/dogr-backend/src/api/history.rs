@@ -20,9 +20,6 @@ const MAX_ROWS: u32 = 512;
 const COPY_CHUNK: u64 = 256;
 /// The most text a copy reads.
 const COPY_MAX_BYTES: usize = 8 << 20;
-/// Why a row count needs two columns or more.
-const NARROW: &str =
-    "rows are counted from 2 columns: at 1 a terminal cuts a character made of several code points apart";
 /// How long a metrics call waits for a count that is still running before it answers `building`.
 const METRICS_WAIT: Duration = Duration::from_millis(200);
 
@@ -39,13 +36,21 @@ struct Source {
 
 impl Lines for Source {
     /// Lines `from..to` of the bounds. A history that moved on (eviction, a cut) since the snapshot is an error:
-    /// the pager must never get fewer lines than it asked for.
+    /// the pager must never get fewer lines than it asked for. When it is the oldest lines that went (eviction), the
+    /// error is `NotFound`, so a scan from the newest end can keep what it found.
+    // TEST: history/search/tests.rs[eviction_mid_scan_returns_found_hits_instead_of_failing]
     fn read(&self, from: u64, to: u64) -> io::Result<Vec<Stored>> {
         let stored_to = to.min(self.live_start);
         let mut out = Vec::new();
         if from < stored_to {
             let want = (stored_to - from) as usize;
             out = self.history.read(from, want)?;
+            if out.first().is_none_or(|l| l.seq > from) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the oldest lines were evicted while they were read",
+                ));
+            }
             if out.len() != want || out[0].seq != from {
                 return Err(io::Error::other("the history changed while it was read"));
             }
@@ -123,6 +128,11 @@ fn try_snapshot(core: &Core, id: u32, keep: bool) -> Option<(Source, Bounds)> {
     let live = st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
     let recording = st.taps.get(&id).map(|tap| tap.history().clone());
     let history = recording.or_else(|| core.history(&mut st, id, false))?;
+    if !live {
+        // Nothing writes to a finished terminal's history, so what this read sees is what the history events compare
+        // with: opening it here must not tell its subscribers that it moved (Audit #25).
+        st.events.note_history(id, (history.visible_from(), history.next_seq()));
+    }
     // Nothing writes to a finished terminal's history, so it is not kept open for the next call, unless a viewer is
     // using its counts: they are lost with it, and one that was still building would start over on every call.
     if !live && !keep && !history.metrics().in_use() {
@@ -191,7 +201,6 @@ fn at(target: &HistoryTarget, cols: u16) -> Result<Place, RpcError> {
         (_, Some(a), _) => Place::At(At::After(a)),
         (.., Some(around)) => match (around.anchor, around.visual_row) {
             (Some(anchor), None) => Place::At(At::Around(anchor)),
-            (None, Some(_)) if cols < 2 => return Err(RpcError::invalid_params(NARROW)),
             (None, Some(row)) => Place::Row(row),
             _ => return Err(RpcError::invalid_params("around needs exactly one of anchor and visual_row")),
         },
@@ -202,6 +211,9 @@ fn at(target: &HistoryTarget, cols: u16) -> Result<Place, RpcError> {
     })
 }
 
+/// The width of a request, which every call that lays rows out takes: 0 is `invalid_params`.
+///
+/// * `cols` - the viewer's width in columns.
 fn width(cols: u16) -> Result<(), RpcError> {
     match cols {
         0 => Err(RpcError::invalid_params("cols is at least 1")),
@@ -216,9 +228,7 @@ pub(super) async fn terminal_history_metrics(
     p: HistoryMetricsParams,
 ) -> Result<HistoryMetricsResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    if p.cols < 2 {
-        return Err(RpcError::invalid_params(NARROW));
-    }
+    width(p.cols)?;
     let Some((source, bounds)) = try_snapshot(core, id, true) else {
         let alt_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
         return Ok(HistoryMetricsResult {
@@ -302,7 +312,9 @@ fn fetch_page(
 ) -> Result<(pager::Page, Option<(u64, u64)>), RpcError> {
     let metrics = source.history.metrics();
     let (at, layout) = match place {
-        Place::At(at) => (at, if cols >= 2 { metrics.peek(&source.history, cols) } else { None }),
+        // A cut since the snapshot moves the layout's base past the bounds': its rows count from another line than the
+        // page does, so those numbers would contradict the page. Say nothing instead.
+        Place::At(at) => (at, metrics.peek(&source.history, cols).filter(|l| l.base() == bounds.base)),
         Place::Row(row) => {
             let layout = match metrics.ask(&source.history, cols, METRICS_WAIT) {
                 Answer::Ready(layout) => layout,
@@ -315,6 +327,9 @@ fn fetch_page(
                 }
                 Answer::Failed => return Err(unreadable(io::Error::other("counting its rows hit a disk error"))),
             };
+            if layout.base() != bounds.base {
+                return Err(unreadable(io::Error::other("the history changed while it was read")));
+            }
             // A row past the last one is an anchor past the end: the newest row.
             let found = source.locate(&layout, cols, row).map_err(unreadable)?;
             let anchor =
@@ -375,7 +390,8 @@ fn copy(lines: &dyn Lines, bounds: Bounds, cols: u16, a: Edge, b: Edge) -> Resul
     while at <= to && bounds.base < bounds.end {
         let upto = (at + COPY_CHUNK).min(to + 1);
         let chunk = lines.read(at, upto).map_err(unreadable)?;
-        bytes += chunk.iter().map(|l| l.text.len()).sum::<usize>();
+        // Each line adds the break after it, so a selection of empty lines is counted by the text it produces too.
+        bytes += chunk.iter().map(|l| l.text.len() + 1).sum::<usize>();
         if bytes > COPY_MAX_BYTES {
             return Err(RpcError::invalid_params(format!("the selection is over {} MB of text", COPY_MAX_BYTES >> 20)));
         }

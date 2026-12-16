@@ -235,3 +235,23 @@ fn resetting_removes_the_file_and_drops_a_waiting_checkpoint() {
     drop(history);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Audit #24: when a later `Resize` checkpoint replaces an unwritten `Epoch` checkpoint after lines of the new
+/// epoch were already pushed, the gate must stay at the epoch's `committed_next_seq` so new-epoch lines cannot be
+/// written to disk before a new-epoch checkpoint lands.
+#[test]
+fn resize_replacing_pending_epoch_keeps_epoch_gate() {
+    let mut slot = Slot::default();
+    let now = Instant::now();
+    slot.offer(ckpt(10), Kind::Epoch, now);
+    assert_eq!(slot.gate(), Some(10));
+
+    // Lines 10..30 of the new epoch arrived before the writer persisted the Epoch checkpoint, then a resize ran.
+    slot.offer(ckpt(30), Kind::Resize, now);
+    assert_eq!(
+        slot.gate(),
+        Some(10),
+        "gate jumped from 10 to {:?}, allowing new-epoch lines 10..30 onto disk before any new-epoch checkpoint",
+        slot.gate()
+    );
+}

@@ -135,3 +135,42 @@ fn the_wrong_screen_gives_nothing() {
     t.write(b"\x1b[?1049h");
     assert!(t.checkpoint_primary(0).is_empty());
 }
+
+/// Audit #8: entering alt screen via mode 47 (no DECSC saved) must not lose the primary cursor when
+/// `checkpoint_hidden_primary` switches back (`?1049l` executes DECRC and resets the cursor to row 0).
+#[test]
+fn hidden_primary_checkpoint_under_mode_47_preserves_primary_cursor() {
+    let mut t = Terminal::new(40, 10, 64 * 1024);
+    t.write(b"line1\r\nline2\r\nline3\r\nhello");
+    let expected_row = t.cursor_screen_row();
+    assert_eq!(expected_row, 3);
+    t.write(b"\x1b[?47hALT_CONTENT");
+    assert!(t.alt_screen());
+
+    let primary_payload = t.checkpoint_hidden_primary(0).unwrap();
+    let mut rebuilt = Terminal::new(40, 10, 64 * 1024);
+    rebuilt.write(&primary_payload);
+    assert_eq!(
+        rebuilt.cursor_screen_row(),
+        expected_row,
+        "checkpoint_hidden_primary ran DECRC via ?1049l and reset primary cursor from row {expected_row} to {}",
+        rebuilt.cursor_screen_row()
+    );
+}
+
+/// With 1049 the cursor is saved on the way in and comes back on the way out, whatever the alternate screen did with
+/// its own; with 47 and 1047 nothing is saved and the primary screen gets the cursor the alternate one ends with.
+#[test]
+fn the_cursor_a_hidden_primary_gets_back_is_the_one_the_way_in_left_for_it() {
+    for (enter, back) in [("\x1b[?1049h", 3), ("\x1b[?1047h", 7), ("\x1b[?47h", 7)] {
+        let mut t = Terminal::new(40, 10, 64 * 1024);
+        t.write(b"line1\r\nline2\r\nline3\r\nhello");
+        t.write(enter.as_bytes());
+        t.write(b"\x1b[8;1Halt");
+        assert_eq!((t.alt_screen(), t.cursor_screen_row()), (true, 7), "{enter:?}");
+        let payload = t.checkpoint_hidden_primary(0).unwrap();
+        let mut rebuilt = Terminal::new(40, 10, 64 * 1024);
+        rebuilt.write(&payload);
+        assert_eq!(rebuilt.cursor_screen_row(), back, "primary cursor row after entering with {enter:?}");
+    }
+}

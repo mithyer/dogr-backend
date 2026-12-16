@@ -4,7 +4,7 @@
 //! into small slices and exports after each one, so no burst scrolls rows out of the in-memory scrollback unseen.
 
 use super::ckpt::{Ckpt, Kind};
-use super::extract::Placement;
+use super::extract::{Carried, Placement};
 use super::{Extractor, History};
 use crate::relay::Relay;
 use ghostty_vt::Terminal as Screen;
@@ -34,6 +34,9 @@ pub enum Start {
     Cursor,
     /// A screen rebuilt from a checkpoint: the first unexported row is where the checkpoint says.
     Placed(Placement),
+    /// A screen restored from the snapshot of a planned restart, with what the old tap kept (`Tap::carried`): the
+    /// first unexported row, the old screen above it and the alternate screen are as they were.
+    Carried(Carried),
 }
 
 /// The history of one terminal and the extractor that fills it.
@@ -89,11 +92,25 @@ impl Tap {
             Start::Resume => Extractor::resume(screen),
             Start::Cursor => Extractor::at_cursor(screen),
             Start::Placed(place) => Extractor::placed(screen, place),
+            Start::Carried(carried) => Extractor::continued(screen, carried),
         }
         .ok_or_else(|| io::Error::other("the screen cannot track a row"))?;
-        let entry = Some(extractor.placement(screen));
-        let mut tap =
-            Tap { extractor, history, raw_offset: 0, since: 0, entry, in_alt: false, hidden: Hidden::Unknown };
+        // On the alternate screen the rows the mark is counted in are hidden: the place before the switch is the one
+        // the old tap kept.
+        let behind = match start {
+            Start::Carried(carried) if carried.alt && screen.alt_screen() => Some(carried.place),
+            _ => None,
+        };
+        let entry = Some(behind.unwrap_or_else(|| extractor.placement(screen)));
+        let mut tap = Tap {
+            extractor,
+            history,
+            raw_offset: 0,
+            since: 0,
+            entry,
+            in_alt: behind.is_some(),
+            hidden: Hidden::Unknown,
+        };
         if gap {
             tap.extractor.mark_gap();
         }
@@ -130,6 +147,11 @@ impl Tap {
             let blank = Screen::checkpoint_alt_blank();
             screen.write(if ckpt.alt_painted { alt } else { &blank });
             tap.in_alt = screen.alt_screen();
+            if tap.in_alt {
+                // The program left the primary screen before the checkpoint: the next line after it is an exit.
+                // TEST: history/tap/tests.rs[restore_from_alt_screen_checkpoint_preserves_alt_exit]
+                tap.extractor.enter_alt();
+            }
         }
         tap.raw_offset = ckpt.holder_raw_offset;
         // After the mark is placed, so the reflow carries it along; takes no checkpoint, the replay owes none.
@@ -151,6 +173,17 @@ impl Tap {
         if self.extractor.take_cut() {
             self.history.cut();
         }
+    }
+
+    /// What to keep of this tap across a planned restart, next to the snapshot of its screen.
+    ///
+    /// * `screen` - the terminal's screen, as it is snapshotted.
+    ///
+    /// Returns `None` when the program is on the alternate screen and the place before the switch is not known; the
+    /// next core then starts from the top of the screen and says lines may be missing.
+    // TEST: tests/history_audit.rs[server_restart_while_on_alt_screen_does_not_duplicate_primary_history, server_restart_after_kept_respawn_does_not_store_banner_or_duplicate_old_screen]
+    pub fn carried(&self, screen: &Screen) -> Option<Carried> {
+        self.extractor.carried(screen, self.entry)
     }
 
     /// The history this tap writes.
@@ -189,11 +222,19 @@ impl Tap {
             // Where the unexported rows are before a switch to the alternate screen decides what a checkpoint
             // inside the switch can rebuild. Rows may scroll earlier in the same slice, so stop right at the
             // switch (the relay writes the text before it and holds the ESC back) and note the placement there.
+            // A switch back is cut too: an enter and a leave in one slice would never show the alternate screen
+            // to the extractor, which then could not flag the exit.
+            // The switch is run alone, so a restored screen that waits for the program to leave the alternate
+            // screen (`Extractor::continued`) places its mark before anything after the switch scrolls a row.
+            // TEST: history/tap/tests.rs[alt_enter_and_exit_in_one_chunk_sets_alt_exit]
             while let Some(at) = alt_switch_at(rest) {
                 let (head, tail) = rest.split_at(at + 1);
                 out.extend(relay.feed(screen, head));
                 self.run_exact(screen, head);
-                rest = tail;
+                let (switch, after) = tail.split_at(switch_end(rest, at) - at - 1);
+                out.extend(relay.feed(screen, switch));
+                self.run_exact(screen, switch);
+                rest = after;
             }
             out.extend(relay.feed(screen, rest));
             self.run_exact(screen, rest);
@@ -294,6 +335,10 @@ impl Tap {
     fn reshape(&mut self, screen: &mut Screen, cols: u16, rows: u16) {
         if screen.alt_screen() {
             self.hidden_primary(screen);
+            // A mark waiting for the program to leave cannot follow the reflow of the screen behind.
+            if screen.size() != (cols, rows) {
+                self.extractor.lose_place();
+            }
         }
         screen.resize(cols, rows);
         if !screen.alt_screen() {
@@ -356,6 +401,27 @@ impl Tap {
         })
     }
 
+    /// The terminal ends on the alternate screen: export the rows of the primary screen behind it that were not
+    /// exported yet. They are lines the program printed before it switched; the alternate screen itself is never
+    /// exported. The primary screen is rebuilt from the snapshot a checkpoint holds, as [`Tap::restore`] does.
+    ///
+    /// * `screen` - the terminal's last screen, on its alternate buffer.
+    ///
+    /// Does nothing when the placement before the switch is unknown or the snapshot failed (the rows are lost).
+    // TEST: tests/history_audit.rs[exiting_while_on_alt_screen_preserves_unexported_primary_lines]
+    fn export_behind_alt(&mut self, screen: &Screen) {
+        let Some(entry) = self.entry else { return };
+        let Some(hidden) = self.hidden_primary(screen) else { return };
+        let (payload, cols, rows) = (hidden.payload.clone(), hidden.cols, hidden.rows);
+        let mut primary = Screen::new(cols, rows, super::reflow::SCRATCH_BYTES);
+        primary.write(&payload);
+        let Some(mut behind) = self.extractor.behind(&mut primary, entry) else { return };
+        let history = &self.history;
+        behind.finish(&mut primary, &mut |line| {
+            history.push(line);
+        });
+    }
+
     /// The payload of the primary screen behind the alternate one, built on first use in an alternate session.
     ///
     /// Returns `None` when the placement before the switch is unknown or the snapshot it needs failed.
@@ -380,6 +446,9 @@ impl Tap {
     /// * `screen` - the terminal's last screen.
     // TEST: history/tap/tests.rs[finishing_removes_the_checkpoint]
     pub fn finish(&mut self, screen: &mut Screen) {
+        if screen.alt_screen() {
+            self.export_behind_alt(screen);
+        }
         let history = &self.history;
         self.extractor.finish(screen, &mut |line| {
             history.push(line);
@@ -389,8 +458,14 @@ impl Tap {
     }
 }
 
-/// Where in `bytes` the first complete `CSI ? … h` that switches to the alternate screen (mode 47, 1047 or 1049)
-/// begins.
+/// Where the switch that [`alt_switch_at`] found at `at` ends: the index just past its `h` or `l`.
+fn switch_end(bytes: &[u8], at: usize) -> usize {
+    let params = &bytes[at + 3..];
+    at + 3 + params.iter().take_while(|b| b.is_ascii_digit() || **b == b';').count() + 1
+}
+
+/// Where in `bytes` the first complete `CSI ? … h` or `CSI ? … l` that switches to or from the alternate screen
+/// (mode 47, 1047 or 1049) begins.
 fn alt_switch_at(bytes: &[u8]) -> Option<usize> {
     let mut from = 0;
     while let Some(i) = bytes[from..].iter().position(|b| *b == 0x1b) {
@@ -398,7 +473,7 @@ fn alt_switch_at(bytes: &[u8]) -> Option<usize> {
         if let Some(params) = bytes[at..].strip_prefix(b"\x1b[?") {
             let len = params.iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
             let switches = params[..len].split(|b| *b == b';').any(|p| matches!(p, b"47" | b"1047" | b"1049"));
-            if params.get(len) == Some(&b'h') && switches {
+            if matches!(params.get(len), Some(b'h' | b'l')) && switches {
                 return Some(at);
             }
         }

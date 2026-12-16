@@ -163,6 +163,9 @@ pub fn remove(dir: &Path) {
 #[derive(Default)]
 pub struct Slot {
     pending: Option<Pending>,
+    /// A newer checkpoint that came while an epoch one was waiting. It takes the slot when the epoch one is written
+    /// (see [`Slot::offer`]); the newest one wins here too.
+    later: Option<Pending>,
     /// Counts offers, so `done` can tell the checkpoint that was written from a newer one that replaced it meanwhile.
     generation: u64,
 }
@@ -170,25 +173,34 @@ pub struct Slot {
 /// The waiting checkpoint and the conditions on writing it.
 struct Pending {
     ckpt: Ckpt,
-    /// It is, or replaced, an epoch checkpoint: the lines of the epoch wait for it (see [`Slot::gate`]).
+    /// It is an epoch checkpoint: the lines of the epoch wait for it (see [`Slot::gate`]).
     epoch: bool,
     /// Not before this time (a resize capture waiting for the resize to stop).
     deadline: Option<Instant>,
 }
 
 impl Slot {
-    /// Put a checkpoint in the slot, replacing the one waiting.
+    /// Put a checkpoint in the slot, replacing the one waiting, except an epoch one: a checkpoint of another kind
+    /// waits behind it instead, and the newest of those takes the slot once the epoch one is written.
     ///
     /// * `ckpt` - the new checkpoint; its `committed_next_seq` is already set.
     /// * `kind` - why it was taken.
     /// * `now` - the time of the call.
+    // TEST: history/ckpt/tests.rs[resize_replacing_pending_epoch_keeps_epoch_gate]
     pub fn offer(&mut self, ckpt: Ckpt, kind: Kind, now: Instant) {
-        // A checkpoint that replaces a waiting epoch one keeps the lines' wait: they were told to wait for a
-        // checkpoint of this epoch, and this one is newer and of it. It is also due at once.
-        let epoch = kind == Kind::Epoch || self.pending.as_ref().is_some_and(|p| p.epoch);
-        let deadline = (kind == Kind::Resize && !epoch).then_some(now + RESIZE_DELAY);
+        let epoch = kind == Kind::Epoch;
+        let next = Pending { ckpt, epoch, deadline: (kind == Kind::Resize).then_some(now + RESIZE_DELAY) };
+        if self.pending.as_ref().is_some_and(|p| p.epoch) && !epoch {
+            // The waiting epoch checkpoint stays: the lines of the epoch were told to wait for a checkpoint taken
+            // before them, and this newer one already counts some of them, so it cannot be the one they wait for
+            // (it is due only once they are on disk). It goes behind the epoch one.
+            self.later = Some(next);
+            return;
+        }
+        // A new epoch drops what waited for the old one.
+        self.later = None;
         self.generation += 1;
-        self.pending = Some(Pending { ckpt, epoch, deadline });
+        self.pending = Some(next);
     }
 
     /// The seq the writer must not write a line at, or from, until the waiting epoch checkpoint is on disk.
@@ -224,13 +236,16 @@ impl Slot {
     /// * `generation` - what `due` returned with the checkpoint.
     pub fn done(&mut self, generation: u64) {
         if generation == self.generation {
-            self.pending = None;
+            // The one that came behind an epoch checkpoint, if any, is the next to wait.
+            self.pending = self.later.take();
+            self.generation += 1;
         }
     }
 
-    /// Forget the waiting checkpoint (the terminal ended, or its history is being deleted).
+    /// Forget the waiting checkpoints (the terminal ended, or its history is being deleted).
     pub fn clear(&mut self) {
         self.pending = None;
+        self.later = None;
     }
 }
 

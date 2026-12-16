@@ -75,9 +75,8 @@ impl Default for Config {
 ///   entry, `1` for a 2-column one. `None` for a line without wide cells.
 /// * `cols` - the width in columns (at least 1).
 ///
-/// Returns the number of rows, at least 1: a line with no text is one empty row. Exact for any width of 2 or more,
-/// and at 1 only when no character is joined from several code points (a one-column terminal cannot hold the joined
-/// form, so it splits them, which the index cannot see), which is why the API does not offer width 1.
+/// Returns the number of rows, at least 1: a line with no text is one empty row. Exact at every width. At 1 each
+/// entry is a row of its own (a wide one with its spacer, a joined one whole), which is what `reflow` lays out there.
 // TEST: history/metrics/tests.rs
 pub fn height(display_cols: u32, wide: Option<(usize, &[u8])>, cols: u16) -> u32 {
     let cols = u32::from(cols.max(1));
@@ -286,9 +285,10 @@ impl Metrics {
             w.rebase(history.visible_from());
             !w.running && w.behind(history.next_seq())
         };
-        if needs_pass {
-            self.make_room(&cell);
-        }
+        // Room for one more pass: the passes it tells to stop count until they have, so wait for them (no longer than
+        // the caller waits). Without room the answer is that the count has not started, and the caller asks again.
+        // TEST: history/metrics/tests.rs[rapid_width_asks_never_exceed_max_passes]
+        let room = !needs_pass || self.make_room(&cell, deadline);
         let mut w = cell.lock();
         loop {
             let (base, end) = (history.visible_from(), history.next_seq());
@@ -302,6 +302,9 @@ impl Metrics {
                 return Answer::Ready(w.layout(base, end));
             }
             if !w.running {
+                if !room {
+                    return Answer::Building(w.progress(end));
+                }
                 w.running = true;
                 if !self.spawn(history, &cell) {
                     w.running = false;
@@ -315,14 +318,15 @@ impl Metrics {
         }
     }
 
-    /// The cell of a width, made when there is none. Past `MAX_WIDTHS` the least recently asked one that is not
-    /// running goes.
+    /// The cell of a width, made when there is none. Past `MAX_WIDTHS` the least recently asked ones that are not
+    /// running go, until there is room (a burst of widths can leave more than the cap, as running ones stay).
+    // TEST: history/metrics/tests.rs[cached_widths_return_to_max_widths_after_burst]
     fn cell(&self, cols: u16) -> Arc<Cell> {
         let mut widths = self.widths.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(c) = widths.iter().find(|c| c.lock().cols == cols) {
             return c.clone();
         }
-        if widths.len() >= MAX_WIDTHS
+        while widths.len() >= MAX_WIDTHS
             && let Some(at) =
                 (0..widths.len()).filter(|&i| !widths[i].lock().running).min_by_key(|&i| widths[i].lock().asked)
         {
@@ -345,16 +349,35 @@ impl Metrics {
         cell
     }
 
-    /// Before `cell` starts a pass: if `MAX_PASSES` are running, tell the one asked about longest ago to stop.
-    fn make_room(&self, cell: &Arc<Cell>) {
-        let widths = self.widths.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut running: Vec<_> =
-            widths.iter().filter(|c| !Arc::ptr_eq(c, cell)).filter(|c| c.lock().running && !c.lock().cancel).collect();
-        running.sort_by_key(|c| c.lock().asked);
+    /// Before `cell` starts a pass: if `MAX_PASSES` would run, tell the ones asked about longest ago to stop, and
+    /// wait until they have.
+    ///
+    /// * `cell` - the width that is about to start a pass.
+    /// * `deadline` - the latest to wait until.
+    ///
+    /// Returns whether there is room by then. Best effort for one caller: two that ask at the same moment may both take
+    /// the last place.
+    fn make_room(&self, cell: &Arc<Cell>, deadline: Instant) -> bool {
+        // The widths lock is not held while waiting: other askers need it to find their width.
+        let mut running: Vec<Arc<Cell>> = {
+            let widths = self.widths.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            widths.iter().filter(|c| !Arc::ptr_eq(c, cell) && c.lock().running).cloned().collect()
+        };
+        // A pass already told to stop is still running until it has: those go first, then the oldest asked.
+        running.sort_by_key(|c| {
+            let w = c.lock();
+            (!w.cancel, w.asked)
+        });
         let extra = (running.len() + 1).saturating_sub(MAX_PASSES);
         for c in running.into_iter().take(extra) {
-            c.lock().cancel = true;
+            let mut w = c.lock();
+            w.cancel = true;
+            while w.running {
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else { return false };
+                w = c.moved.wait_timeout(w, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            }
         }
+        true
     }
 
     /// Start the pass thread of a width. Returns false when no thread could be made.
@@ -387,6 +410,12 @@ struct Parts {
 }
 
 impl Layout {
+    /// The first readable seq when the layout was made: row 0 is the first row of that line. A cut after a reader took
+    /// its bounds moves it, so a reader compares it with its own.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
     fn parts(&self) -> Parts {
         let from = (self.first * BLOCK).min(self.end);
         let to = ((self.first + self.cum.len() as u64) * BLOCK).max(from).min(self.end);

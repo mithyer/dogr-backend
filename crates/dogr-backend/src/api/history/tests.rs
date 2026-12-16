@@ -3,6 +3,7 @@
 use super::*;
 use crate::history::Options;
 use crate::history::metrics::{Config, INDEX_BYTES, IndexCache, fixture};
+use crate::history::search::Hit;
 use crate::paths::Paths;
 use crate::runtime::now_ms;
 use std::time::Duration;
@@ -88,4 +89,99 @@ async fn a_finished_terminals_history_stays_open_after_a_count_and_while_its_cou
     drop(core);
     std::fs::remove_dir_all(&root).ok();
     assert_eq!(kept, [false, true, true], "(page of a finished terminal, count call, page after a count was asked)");
+}
+
+/// Audit #11: `copy()` sums only `l.text.len()` without counting the `'\n'` line separator, so selecting 9M
+/// empty lines bypasses `COPY_MAX_BYTES` (8 MiB) and allocates ~8.58 MiB of newlines.
+#[test]
+fn copy_of_empty_lines_respects_copy_max_bytes() {
+    struct EmptyLines;
+    impl Lines for EmptyLines {
+        fn read(&self, from: u64, to: u64) -> io::Result<Vec<Stored>> {
+            Ok((from..to)
+                .map(|seq| Stored {
+                    seq,
+                    flags: crate::history::flags::EMPTY,
+                    display_cols: 0,
+                    text: String::new(),
+                    style: Vec::new(),
+                })
+                .collect())
+        }
+    }
+    let n = 9_000_000u64;
+    let res = copy(
+        &EmptyLines,
+        Bounds { base: 0, end: n },
+        80,
+        Edge { seq: 0, sub_wrap: 0, col: 0 },
+        Edge { seq: n - 1, sub_wrap: 0, col: 0 },
+    );
+    assert!(
+        res.is_err(),
+        "copying 9M empty lines bypassed COPY_MAX_BYTES and returned {} bytes",
+        res.as_ref().map_or(0, String::len)
+    );
+}
+
+/// Audit #12: if `history.cut()` runs between `snapshot()` and `fetch_page()`, `metrics.peek()` returns a
+/// `Layout` whose `base` is ahead of `bounds.base`, producing contradictory `first_visual_row` / `total_visual_rows`.
+#[test]
+fn fetch_page_after_concurrent_cut_keeps_consistent_visual_rows() {
+    let scratch = fixture::Scratch::new();
+    let history = fixture::filled(&scratch, fixture::small(), 50, fixture::mixed);
+    let source =
+        Source { live_start: history.next_seq(), history: history.clone(), live: Vec::new(), alt_screen: false };
+    let bounds = Bounds { base: 0, end: 50 };
+    assert!(matches!(history.metrics().ask(&history, 80, Duration::from_secs(5)), Answer::Ready(_)));
+
+    history.cut();
+    let (page, numbers) =
+        fetch_page(&source, bounds, 80, 20, Place::At(At::After(Anchor { seq: 0, sub_wrap: 0 }))).unwrap();
+    assert_eq!(page.rows.len(), 20);
+    if let Some((first_row, total_rows)) = numbers {
+        assert!(
+            total_rows >= page.rows.len() as u64 && first_row > 0,
+            "inconsistent scrollbar numbers for 20 rows from seq 1: first_visual_row={first_row}, total_visual_rows={total_rows}"
+        );
+    }
+}
+
+/// Audit #13: if the oldest segment is evicted right after `metrics.peek()`, computing the optional `visual_row`
+/// (`rows_before_each`) returns `NotFound`. `number_rows` must then leave the row out instead of failing the whole
+/// `terminal.history.search` call, even when the only hit is on the live screen.
+#[test]
+fn evicted_old_segment_does_not_fail_visual_row_for_live_search_hit() {
+    let scratch = fixture::Scratch::new();
+    let opts = Options { segment_bytes: 512, disk_bytes: 64 << 20, ..fixture::small() };
+    let history = fixture::filled(&scratch, opts, 200, fixture::mixed);
+    let view = history.disk_view();
+    assert!(view.starts.len() >= 2, "expected >= 2 segments, got {:?}", view.starts);
+    assert!(matches!(history.metrics().ask(&history, 80, Duration::from_secs(5)), Answer::Ready(_)));
+
+    let live_line =
+        Stored { seq: history.next_seq(), flags: 0, display_cols: 6, text: "needle".into(), style: Vec::new() };
+    let source =
+        Source { live_start: history.next_seq(), history: history.clone(), live: vec![live_line], alt_screen: false };
+    let layout = history.metrics().peek(&history, 80).unwrap();
+    crate::history::store::evict_dir_before(&view.dir, view.starts[1]).unwrap();
+
+    // The layout is still the one the search snapshot saw (`base` 0), but the lines under it are gone.
+    assert_eq!(layout.base(), 0);
+    let mut hits = vec![Hit {
+        seq: source.live_start,
+        byte_start: 0,
+        byte_end: 6,
+        preview: "needle".into(),
+        preview_start: 0,
+        preview_end: 6,
+        sub_wrap: Some(0),
+        visual_row: None,
+    }];
+    search::number_rows(&source, 0, 80, &mut hits);
+    assert_eq!(hits[0].visual_row, None, "a count that cannot be read must leave the row out");
+
+    // A layout of another snapshot (a cut moved the base) is not used either.
+    search::number_rows(&source, 7, 80, &mut hits);
+    assert_eq!(hits[0].visual_row, None);
 }

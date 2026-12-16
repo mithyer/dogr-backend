@@ -434,7 +434,7 @@
             "description": "The row to center on, by its place in a line."
           },
           "visual_row": {
-            "description": "The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` at least 2). The\nwidth must be counted already: while `metrics` still says `building` this is `unavailable`. A number past the\nlast row centers on the newest row.",
+            "description": "The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` is the width the rows are counted at). The\nwidth must be counted already: while `metrics` still says `building` this is `unavailable`. A number past the\nlast row centers on the newest row.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -511,7 +511,7 @@
             "type": "boolean"
           },
           "first_visual_row": {
-            "description": "The number of the page's first row, from 0 at the oldest row (the scrollbar's coordinate; `metrics` counts the\nsame rows). Left out when the width is not counted yet, at 1 column and for an empty page: the counts are\nnever started for it, ask `metrics`.",
+            "description": "The number of the page's first row, from 0 at the oldest row (the scrollbar's coordinate; `metrics` counts the\nsame rows). Left out when the width is not counted yet and for an empty page: the counts are\nnever started for it, ask `metrics`.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -4141,11 +4141,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "The viewer's width in columns, at least 2: at one column libghostty cuts a character made of several code\npoints (a flag, a family) apart, which a count cannot see.",
+          "description": "The viewer's width in columns, at least 1.",
           "name": "cols",
           "required": true,
           "schema": {
-            "description": "The viewer's width in columns, at least 2: at one column libghostty cuts a character made of several code\npoints (a flag, a family) apart, which a count cannot see.",
+            "description": "The viewer's width in columns, at least 1.",
             "format": "uint16",
             "maximum": 65535,
             "minimum": 0,
@@ -4466,11 +4466,11 @@
           }
         },
         {
-          "description": "The width the viewer shows the terminal at, at least 2. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
+          "description": "The width the viewer shows the terminal at, at least 1. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
           "name": "cols",
           "required": false,
           "schema": {
-            "description": "The width the viewer shows the terminal at, at least 2. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
+            "description": "The width the viewer shows the terminal at, at least 1. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
             "format": "uint16",
             "maximum": 65535,
             "minimum": 0,

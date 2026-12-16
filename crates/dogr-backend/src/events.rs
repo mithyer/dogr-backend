@@ -21,6 +21,18 @@ pub struct Events {
     history_seen: HashMap<u32, (u64, u64)>,
 }
 
+impl Events {
+    /// Remember the bounds a read of a finished terminal's history saw, when `announce_histories` has none for it yet,
+    /// so that its first look finds nothing moved: the read that opened the history is not a change of it.
+    ///
+    /// * `id` - the finished terminal.
+    /// * `bounds` - `(base_seq, live_start_seq)` the read saw.
+    // TEST: tests/history_audit.rs[finished_terminal_metrics_query_does_not_emit_history_event]
+    pub(crate) fn note_history(&mut self, id: u32, bounds: (u64, u64)) {
+        self.history_seen.entry(id).or_insert(bounds);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Filter {
     /// One terminal, by its address here (`t7`, `rohan/t7`).
@@ -264,14 +276,20 @@ impl Core {
     ///
     /// Every open history is looked at each time, listeners or not, so there is always something to compare with:
     /// a viewer reads its bounds after subscribing, and anything later than that read is later than the last look.
-    /// A history seen for the first time (a new terminal, or one opened again) counts as moved.
+    /// A history seen for the first time (a new terminal) or opened again after it was closed while its terminal
+    /// ran counts as moved. One of a finished terminal that a read opens again does not: nothing writes to it, so
+    /// its bounds are remembered while it is closed, and it is told only when they differ then (a retention cut).
     ///
     /// * `st` - the core state, which keeps the open histories and the subscribers.
     // TEST: tests/history_events.rs[a_history_subscriber_hears_the_lines_move_a_few_times_a_second_and_nobody_else_does]
+    // TEST: tests/history_audit.rs[finished_terminal_metrics_query_does_not_emit_history_event]
     pub fn announce_histories(&self, st: &mut State) {
         let bounds: Vec<(u32, (u64, u64))> =
             st.histories.iter().map(|(&id, h)| (id, (h.visible_from(), h.next_seq()))).collect();
-        st.events.history_seen.retain(|id, _| st.histories.contains_key(id));
+        // A closed history of a finished terminal keeps its last bounds: the read that opens it again moved nothing.
+        st.events
+            .history_seen
+            .retain(|id, _| st.histories.contains_key(id) || st.reg.terminals.get(id).is_some_and(|t| !t.is_live()));
         for (id, now) in bounds {
             if st.events.history_seen.insert(id, now) == Some(now) {
                 continue;

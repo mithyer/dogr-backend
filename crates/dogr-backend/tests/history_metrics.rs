@@ -18,7 +18,7 @@ fn the_total_is_the_number_of_rows_paging_back_finds_at_each_width() {
     let t = run(&s, &["sh", "-c", &script(&s, &format!("{COUNT_TO_3000}; w go"))]);
     wait_until("the last line", || text(&s, &t).contains("n3000"));
     let mut c = s.connect();
-    for cols in [80, 7, 2] {
+    for cols in [80, 7, 2, 1] {
         let m = counted(&mut c, &t, cols);
         assert_eq!(m["state"], "ok", "{m}");
         assert_eq!(m["total_visual_rows"], all_rows(&mut c, &t, cols).len(), "at {cols} columns: {m}");
@@ -57,11 +57,27 @@ fn a_finished_terminal_is_counted_again_and_again() {
 }
 
 #[test]
-fn a_width_of_one_a_missing_terminal_and_a_turned_off_history_are_told_apart() {
+fn at_one_column_the_total_counts_wide_and_joined_characters_as_fetch_does() {
+    let s = small_memory();
+    // A wide character, a flag (two regional indicators) and a heart with a variation selector, in octal escapes.
+    let body = "printf 'hello\\344\\270\\255world \\360\\237\\207\\257\\360\\237\\207\\265 \\342\\235\\244\\357\\270\\217 end\\n'; \
+                i=1; while [ $i -le 30 ]; do echo x$i; i=$((i+1)); done";
+    let t = run(&s, &["sh", "-c", body]);
+    wait_until("finished", || get(&s, &t)["state"] == "finished");
+    let mut c = s.connect();
+    for cols in [1, 2, 3] {
+        let m = counted(&mut c, &t, cols);
+        assert_eq!(m["total_visual_rows"], all_rows(&mut c, &t, cols).len(), "at {cols} columns: {m}");
+    }
+}
+
+#[test]
+fn a_width_of_zero_a_missing_terminal_and_a_turned_off_history_are_told_apart() {
     let s = small_memory();
     let t = run(&s, &["sleep", "100"]);
     let mut c = s.connect();
-    assert_eq!(refused(&mut c, &t, 1), "invalid_params");
+    // One column is a width like any other (Audit #14); only none at all is refused.
+    assert_eq!(counted(&mut c, &t, 1)["state"], "ok");
     assert_eq!(refused(&mut c, &t, 0), "invalid_params");
     assert_eq!(refused(&mut c, "t999", 80), "not_found");
 
@@ -136,13 +152,13 @@ fn a_page_is_numbered_only_when_its_width_was_counted_before() {
         "the newest rows end the count"
     );
     assert_eq!(page["total_visual_rows"], m["total_visual_rows"]);
-    // One column is never counted, and still pages.
+    // Fetch starts no count at any width, one column included, and still pages.
     let narrow = fetch(&mut c, &t, 1, json!({"tail": true}));
     assert!(narrow.get("total_visual_rows").is_none() && !narrow["rows"].as_array().unwrap().is_empty(), "{narrow}");
 }
 
 #[test]
-fn around_needs_one_of_an_anchor_and_a_row_and_a_row_needs_two_columns() {
+fn around_needs_exactly_one_of_an_anchor_and_a_row() {
     let s = small_memory();
     let t = run(&s, &["sleep", "100"]);
     let mut c = s.connect();
@@ -152,5 +168,4 @@ fn around_needs_one_of_an_anchor_and_a_row_and_a_row_needs_two_columns() {
     };
     assert_eq!(kind(80, json!({})), "invalid_params");
     assert_eq!(kind(80, json!({"anchor": {"seq": 0}, "visual_row": 3})), "invalid_params");
-    assert_eq!(kind(1, json!({"visual_row": 3})), "invalid_params");
 }

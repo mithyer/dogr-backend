@@ -19,7 +19,7 @@ pub(crate) mod store;
 pub mod tap;
 
 pub use buffer::{DiskView, History, Options};
-pub use extract::Extractor;
+pub use extract::{Carried, Extractor};
 pub use store::Store;
 pub use tap::{Start, Tap};
 
@@ -35,6 +35,12 @@ pub mod flags {
     pub const CLEAR_BOUNDARY: u16 = 1 << 3;
     /// Lines went missing right before this line (a pruned row, or the buffer was full).
     pub const GAP_BEFORE: u16 = 1 << 4;
+    /// The program had grapheme clustering (DEC mode 2027) off when the line was read, so a joined character (a ZWJ
+    /// emoji, a skin tone, a flag, a conjunct) was split into the cells the terminal made of it, and the line's
+    /// width bitmap follows those cells. A reader lays the line out with the mode off too. Only lines with text
+    /// outside ASCII carry it. Older cores ignore the bit.
+    // TEST: history/reflow/tests.rs[reflow_and_stored_height_agree_when_source_disabled_mode_2027]
+    pub const NO_CLUSTER: u16 = 1 << 5;
 }
 
 /// A flush happens when the open batch holds this many encoded bytes...

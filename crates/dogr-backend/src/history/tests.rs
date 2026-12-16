@@ -418,3 +418,128 @@ fn a_cut_to_the_first_seq_of_the_only_segment_left_keeps_the_count() {
     store::cut_dir_to(&scratch.dir(), 3).unwrap();
     assert_eq!(Store::open(&scratch.dir(), &opts).unwrap().next_seq(), 16);
 }
+
+/// Audit #3: when `History::drop` sends `Msg::Stop` while an `Epoch` checkpoint gate is active (for instance after
+/// a transient disk error recovers), the writer writes the checkpoint and sets `again = true`, yet exits at
+/// `if stop { return; }` without flushing the gated lines buffered behind it.
+#[cfg(unix)]
+#[test]
+fn drop_with_pending_epoch_checkpoint_still_flushes_buffered_lines() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.dir();
+    let opts =
+        Options { retry_first: Duration::from_secs(10), retry_max: Duration::from_secs(30), ..Options::default() };
+    let epoch = ckpt::Ckpt {
+        cols: 80,
+        rows: 24,
+        committed_next_seq: 0,
+        holder_raw_offset: 0,
+        pending_rows: 0,
+        ref_row: 0,
+        alt_screen: false,
+        alt_painted: false,
+        payload: b"hello".to_vec(),
+        primary_len: 5,
+    };
+    {
+        let h = History::open(&dir, opts).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        h.checkpoint(epoch, ckpt::Kind::Epoch);
+        until("writer to fail initial epoch write", || !h.healthy());
+        for i in 0..50 {
+            h.push(line(&format!("epoch-line-{i}")));
+        }
+        // Disk recovers before drop; drop seals all 50 lines and sends `Msg::Stop`.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(ckpt::read(&dir).unwrap().is_some(), "checkpoint write succeeded on drop");
+    let reopened = History::open(&dir, Options::default()).unwrap();
+    assert_eq!(reopened.next_seq(), 50, "all 50 buffered lines behind the epoch gate were dropped on History::drop");
+}
+
+/// Audit #4: `History::open` clamps `inner.cut` to `store.next_seq()` in memory without rewriting the `cut` file.
+/// After a crash where `cut` was saved past flushed disk lines, new lines written after recovery are visible in
+/// that run and then vanish silently on the next restart.
+#[test]
+fn stale_cut_file_after_crash_does_not_hide_new_lines_on_second_restart() {
+    let scratch = Scratch::new();
+    let dir = scratch.dir();
+    {
+        let h = History::open(&dir, Options::default()).unwrap();
+        for i in 0..30 {
+            h.push(line(&format!("old-{i}")));
+        }
+        assert!(h.wait(Duration::from_secs(2)));
+    }
+    // Simulate a crash right after `history.cut()` when seq 30..50 were still buffered in RAM.
+    std::fs::write(dir.join("cut"), "50").unwrap();
+
+    // Run 2 (recovery): open, write 20 new lines (seq 30..50), verify they are visible, close cleanly.
+    {
+        let h = History::open(&dir, Options::default()).unwrap();
+        assert_eq!((h.visible_from(), h.next_seq()), (30, 30));
+        for i in 0..20 {
+            h.push(line(&format!("new-{i}")));
+        }
+        assert!(h.wait(Duration::from_secs(2)));
+        assert_eq!((h.visible_from(), h.next_seq()), (30, 50));
+    }
+
+    // Run 3 (planned restart): the 20 new lines written in Run 2 must remain visible.
+    let h3 = History::open(&dir, Options::default()).unwrap();
+    assert_eq!(
+        h3.visible_from(),
+        30,
+        "new lines 30..50 vanished on second restart: visible_from={}",
+        h3.visible_from()
+    );
+}
+
+/// Audit #6: after `cut_dir_to` empties the only remaining segment, `Store::open` removes those empty files and
+/// returns the segment's `start_seq`. A second crash before any new line is appended then sees an empty folder
+/// and resets `next_seq` backwards to `0`.
+#[test]
+fn double_crash_after_cut_to_only_segment_preserves_next_seq() {
+    let scratch = Scratch::new();
+    let opts = Options { segment_bytes: 100, ..Options::default() };
+    twenty_lines(&scratch, &opts);
+    let mut store = Store::open(&scratch.dir(), &opts).unwrap();
+    store.evict_before(15).unwrap();
+    let only_start = store.starts()[0];
+    assert!(only_start > 0);
+    drop(store);
+
+    store::cut_dir_to(&scratch.dir(), only_start).unwrap();
+    let first = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!(first.next_seq(), only_start);
+    drop(first);
+
+    // Second crash before any line is written: `next_seq` must never move backwards to 0.
+    let second = Store::open(&scratch.dir(), &opts).unwrap();
+    assert_eq!(second.next_seq(), only_start, "second reopen reset next_seq to {}", second.next_seq());
+}
+
+/// Audit #23: `History::wait` only sends `Msg::Wake` when `seal()` moves lines out of `open`. If the backlog is
+/// already sealed and sleeping in retry backoff after a transient disk error, `wait()` never wakes the writer even
+/// after the disk recovers.
+#[cfg(unix)]
+#[test]
+fn wait_wakes_writer_for_sealed_backlog_after_transient_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.dir();
+    let opts =
+        Options { retry_first: Duration::from_secs(10), retry_max: Duration::from_secs(30), ..Options::default() };
+    let h = History::open(&dir, opts).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    h.push(line("stuck-in-sealed"));
+    h.flush(false);
+    until("writer to observe disk error", || !h.healthy());
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        h.wait(Duration::from_millis(500)),
+        "wait() timed out instead of waking the writer for an already-sealed batch"
+    );
+}

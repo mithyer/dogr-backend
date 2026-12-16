@@ -25,8 +25,8 @@ pub(in crate::api) async fn terminal_history_search(
     if p.scan_lines == Some(0) {
         return Err(RpcError::invalid_params("scan_lines is at least 1"));
     }
-    if p.cols.is_some_and(|cols| cols < 2) {
-        return Err(RpcError::invalid_params(NARROW));
+    if p.cols == Some(0) {
+        return Err(RpcError::invalid_params("cols is at least 1"));
     }
     let limit = p.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize;
     let (source, bounds) = snapshot(core, id)?;
@@ -46,7 +46,7 @@ pub(in crate::api) async fn terminal_history_search(
             _ => unreadable(e),
         })?;
         if let Some(cols) = p.cols {
-            number_rows(&source, cols, &mut found.hits).map_err(unreadable)?;
+            number_rows(&source, bounds.base, cols, &mut found.hits);
         }
         Ok(found)
     })
@@ -63,17 +63,22 @@ pub(in crate::api) async fn terminal_history_search(
 /// Give matches their rows in the scrollbar's numbering, when their width is counted already.
 ///
 /// * `source` - the lines the matches are in.
+/// * `base` - the first line of the snapshot the search ran on; a count made from another line is not used.
 /// * `cols` - the width the matches were placed at.
 /// * `hits` - the matches; one without a wrapped row (`sub_wrap`) gets no scrollbar row either.
 ///
 /// A width that is not counted is left alone: a search must not start a count, or wait for one, that the viewer did
-/// not ask for (the same rule as a `fetch` that is not around a scrollbar row).
-fn number_rows(source: &Source, cols: u16, hits: &mut [Hit]) -> io::Result<()> {
-    let Some(layout) = source.history.metrics().peek(&source.history, cols) else { return Ok(()) };
+/// not ask for (the same rule as a `fetch` that is not around a scrollbar row). The rows are an extra (`visual_row`
+/// is optional), so lines that went missing since the count (evicted, or cut) leave the matches without them
+/// instead of failing a search that found its matches.
+// TEST: api/history/tests.rs[evicted_old_segment_does_not_fail_visual_row_for_live_search_hit]
+pub(super) fn number_rows(source: &Source, base: u64, cols: u16, hits: &mut [Hit]) {
+    let Some(layout) = source.history.metrics().peek(&source.history, cols).filter(|l| l.base() == base) else {
+        return;
+    };
     let seqs: Vec<u64> = hits.iter().map(|h| h.seq).collect();
-    let rows = source.rows_before_each(&layout, cols, &seqs)?;
+    let Ok(rows) = source.rows_before_each(&layout, cols, &seqs) else { return };
     for (hit, row) in hits.iter_mut().zip(rows) {
         hit.visual_row = hit.sub_wrap.map(|sub_wrap| row + u64::from(sub_wrap));
     }
-    Ok(())
 }

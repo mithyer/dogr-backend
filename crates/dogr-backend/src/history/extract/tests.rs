@@ -219,14 +219,18 @@ fn a_mark_at_the_cursor_exports_nothing_that_was_already_painted() {
 
 #[test]
 fn rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them() {
-    // A screen that painted nothing, and an old screen still on the active screen: the mark's position tells.
+    // A screen that painted nothing, and an old screen still on the active screen.
     let mut empty = Terminal::new(10, 4, 1 << 20);
     let extractor = Extractor::at_cursor(&mut empty).expect("mark");
     assert!(!extractor.painted_above(&empty), "nothing above");
     let mut on_screen = Terminal::new(10, 4, 1 << 20);
     on_screen.write(b"old 1\r\nold 2\r\n");
     let extractor = Extractor::at_cursor(&mut on_screen).expect("mark");
-    assert!(!extractor.painted_above(&on_screen), "the mark is below the top of the screen: its position tells");
+    assert!(extractor.painted_above(&on_screen), "the old screen is above the mark");
+    // Output scrolls the old screen and the mark into scrollback together: only the row above the mark still tells.
+    on_screen.write(&b"new\r\n".repeat(6));
+    assert!(extractor.row(&on_screen).unwrap() <= on_screen.scrollback_rows(), "the mark is in scrollback");
+    assert!(extractor.painted_above(&on_screen), "the old screen went along (Audit #16)");
     // The old screen pushed into scrollback with the cursor sent home: the mark sits at the top of the active
     // screen as if nothing were above it.
     let mut pushed = Terminal::new(10, 4, 1 << 20);
@@ -238,6 +242,77 @@ fn rows_painted_above_a_mark_at_the_cursor_are_seen_until_scrollback_loses_them(
     assert!(extractor.painted_above(&pushed), "rows above the mark are still there");
     pushed.write(b"\x1b[3J");
     assert!(!extractor.painted_above(&pushed), "scrollback was cleared");
+}
+
+#[test]
+fn a_line_read_with_clustering_off_says_so() {
+    let mut rig = Rig::new(20, 3, 1 << 20);
+    // ASCII reads the same either way; a joined emoji does not. Mode 2027 is on until the program turns it off.
+    // A line is read when it scrolls off, so the first two leave the screen before the mode is switched off.
+    rig.feed("plain\r\n\u{1f468}\u{200d}\u{1f469}\r\n\r\n\r\n\r\n".as_bytes(), 512);
+    rig.feed("\x1b[?2027lplain\r\n\u{1f468}\u{200d}\u{1f469}\r\n\r\n\r\n\r\n".as_bytes(), 512);
+    let said: Vec<(&str, u16)> = rig
+        .lines
+        .iter()
+        .filter(|l| !l.text.is_empty())
+        .map(|l| (if l.text.is_ascii() { "ascii" } else { "joined" }, l.flags & flags::NO_CLUSTER))
+        .collect();
+    assert_eq!(said, [("ascii", 0), ("joined", 0), ("ascii", 0), ("joined", flags::NO_CLUSTER)]);
+}
+
+/// A screen as a planned restart brings it back: the snapshot of `screen`, restored.
+fn restored(screen: &Terminal) -> Terminal {
+    Terminal::restore(&screen.snapshot().unwrap(), 1 << 20).unwrap()
+}
+
+#[test]
+fn a_carried_mark_lands_where_it_was_on_the_restored_screen_also_behind_the_alternate_one() {
+    // An old screen painted above the mark, then output that scrolls both into scrollback: the primary screen.
+    let mut screen = Terminal::new(10, 4, 1 << 20);
+    screen.write(b"old 1\r\nold 2\r\n");
+    let mut extractor = Extractor::at_cursor(&mut screen).unwrap();
+    let mut lines = Vec::new();
+    screen.write(b"new 1\r\nnew 2\r\nnew 3\r\nnew 4\r\nnew 5\r\n");
+    extractor.run(&mut screen, b"", &mut |l| lines.push(l));
+    let (row, entry) = (extractor.row(&screen).unwrap(), extractor.placement(&screen));
+    let carried = extractor.carried(&screen, None).unwrap();
+    assert_eq!((carried.place, carried.painted, carried.alt), (entry, true, false));
+
+    let mut after = restored(&screen);
+    let continued = Extractor::continued(&mut after, carried).unwrap();
+    assert_eq!(continued.row(&after), Some(row), "the mark is where it was");
+    assert!(continued.painted_above(&after), "and the old screen is still told apart");
+
+    // The program goes to the alternate screen: its rows hide the mark, so the place before the switch is given.
+    screen.write(b"\x1b[?1049hALT");
+    assert!(extractor.carried(&screen, None).is_none(), "without the place before the switch there is nothing to keep");
+    let carried = extractor.carried(&screen, Some(entry)).unwrap();
+    assert_eq!((carried.place, carried.painted, carried.alt), (entry, true, true));
+    let mut behind = restored(&screen);
+    assert!(behind.alt_screen());
+    let mut waiting = Extractor::continued(&mut behind, carried).unwrap();
+    assert_eq!(
+        waiting.carried(&behind, Some(entry)).unwrap(),
+        carried,
+        "a second restart while waiting keeps the same"
+    );
+    let mut exported = Vec::new();
+    waiting.run(&mut behind, b"", &mut |l| exported.push(l));
+    assert!(exported.is_empty(), "nothing is exported while the program is on the alternate screen");
+    behind.write(b"\x1b[?1049l");
+    waiting.run(&mut behind, b"\x1b[?1049l", &mut |l| exported.push(l));
+    assert_eq!(waiting.row(&behind), Some(row), "the mark is placed when the program leaves");
+    assert!(waiting.painted_above(&behind));
+    assert!(exported.is_empty(), "the rows behind the alternate screen are not exported again");
+
+    // A resize while it waits reflows the screen behind: the place means nothing any more.
+    let mut behind = restored(&screen);
+    let mut waiting = Extractor::continued(&mut behind, carried).unwrap();
+    waiting.lose_place();
+    behind.write(b"\x1b[?1049l");
+    waiting.run(&mut behind, b"", &mut |l| exported.push(l));
+    assert_eq!(waiting.row(&behind), Some(behind.scrollback_rows()), "the top of the active screen");
+    assert_eq!(waiting.pending & flags::GAP_BEFORE, flags::GAP_BEFORE, "and lines may be missing");
 }
 
 #[test]
@@ -294,4 +369,61 @@ fn the_placement_of_the_mark_survives_a_rebuilt_screen() {
         }
         assert_eq!(got, rig.texts()[exported..], "{name}");
     }
+}
+
+/// Audit #7: `CSI 3J` split across 3+ reads (`"\x1b["`, `"3"`, `"J"`) must still trigger `take_cut()` and
+/// flag a lost pending mark with `CLEAR_BOUNDARY` instead of `GAP_BEFORE` (`Extractor::clears` checks `written`
+/// instead of `joined` when updating `self.carry`).
+#[test]
+fn csi_3j_split_across_three_chunks_triggers_cut_and_clear_boundary() {
+    let mut screen = Terminal::new(10, 4, 64 * 1024);
+    let mut ex = Extractor::origin(&mut screen).unwrap();
+    let mut out = Vec::new();
+    // Create a wrapped line straddling scrollback so the tracked mark sits inside scrollback (`pending_rows > 0`).
+    let long = b"0123456789abcdefghij0123456789abcdefghij0123456789";
+    screen.write(long);
+    ex.run(&mut screen, long, &mut |l| out.push(l));
+    assert!(ex.placement(&screen).pending_rows > 0);
+    assert!(!ex.take_cut());
+
+    for chunk in [&b"\x1b["[..], &b"3"[..], &b"J"[..]] {
+        screen.write(chunk);
+        ex.run(&mut screen, chunk, &mut |l| out.push(l));
+    }
+    assert_eq!(screen.scrollback_rows(), 0, "terminal cleared its scrollback");
+    assert!(ex.take_cut(), "CSI 3J split across 3 chunks must trigger take_cut()");
+
+    let stored = out.len();
+    let after = b"\r\na1\r\na2\r\na3\r\na4\r\na5\r\n";
+    screen.write(after);
+    ex.run(&mut screen, after, &mut |l| out.push(l));
+    // The first line stored after the clear is the one that carries the boundary: here the rest of the long line,
+    // whose first row went with the scrollback.
+    let first_after = out.get(stored).expect("a line was stored after the clear");
+    assert_ne!(first_after.flags & flags::CLEAR_BOUNDARY, 0, "got flags={:#x}", first_after.flags);
+    assert_eq!(first_after.flags & flags::GAP_BEFORE, 0, "CSI 3J must not be mislabeled as GAP_BEFORE");
+}
+
+/// Audit #17: steady-state `CSI 3J` when the mark already sits on active row 0 still cleared scrollback, so the
+/// next stored line must carry `flags::CLEAR_BOUNDARY` as documented on `history::flags::CLEAR_BOUNDARY`.
+#[test]
+fn csi_3j_with_mark_on_active_screen_sets_clear_boundary_on_next_line() {
+    let mut screen = Terminal::new(40, 4, 64 * 1024);
+    let mut ex = Extractor::origin(&mut screen).unwrap();
+    let mut out = Vec::new();
+    let before = b"b1\r\nb2\r\nb3\r\nb4\r\nb5\r\n";
+    screen.write(before);
+    ex.run(&mut screen, before, &mut |l| out.push(l));
+    assert_eq!(ex.placement(&screen).pending_rows, 0);
+
+    let clr = b"\x1b[H\x1b[2J\x1b[3J";
+    screen.write(clr);
+    ex.run(&mut screen, clr, &mut |l| out.push(l));
+    assert!(ex.take_cut());
+
+    let after = b"c1\r\nc2\r\nc3\r\nc4\r\nc5\r\n";
+    screen.write(after);
+    ex.run(&mut screen, after, &mut |l| out.push(l));
+    let c1 = out.iter().find(|l| l.text == b"c1").unwrap();
+    assert_ne!(c1.flags & flags::CLEAR_BOUNDARY, 0, "expected CLEAR_BOUNDARY after clear, got {:#x}", c1.flags);
 }

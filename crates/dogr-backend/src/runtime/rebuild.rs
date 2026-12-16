@@ -5,7 +5,7 @@
 //! when it cannot (`docs/dogr-backend/storage.md` 3.5, item 3). The decision itself is `history::recover::plan`.
 
 use super::{Core, State};
-use crate::history::{Start, Tap, ckpt, recover, store};
+use crate::history::{Carried, Start, Tap, ckpt, recover, store};
 use crate::holder_proto as proto;
 use crate::relay::Relay;
 use ghostty_vt::Terminal as Screen;
@@ -28,6 +28,8 @@ impl Core {
     /// * `h` - the terminal as its holder reports it; `h.raw_offset` is where `tail` starts in the holder's output.
     /// * `tail` - the output the holder kept.
     /// * `saved` - the screen saved by a planned restart, which is exact; `None` after a crash or a reconnect.
+    /// * `carried` - what the old tap kept next to `saved` (where its first unexported row was); `None` when the
+    ///   old core did not keep it, and then the tap starts at the edge of scrollback.
     ///
     /// Returns the screen and recorder. Without `saved` the screen is only as good as the checkpoint or the tail
     /// allow, and the caller reports it `inexact`.
@@ -38,6 +40,7 @@ impl Core {
         h: &proto::HeldTerminal,
         tail: &[u8],
         saved: Option<Screen>,
+        carried: Option<Carried>,
     ) -> Rebuilt {
         let id = h.id;
         let exact = saved.is_some();
@@ -54,7 +57,11 @@ impl Core {
         let history = self.history(st, id, true);
         let stored = history.as_ref().map_or(0, |h| h.next_seq());
         let mut tap = history.clone().filter(|_| exact).and_then(|history| {
-            let start = if stored == 0 { Start::Origin } else { Start::Resume };
+            let start = match carried {
+                Some(carried) => Start::Carried(carried),
+                None if stored == 0 => Start::Origin,
+                None => Start::Resume,
+            };
             let mut tap = Tap::new(history, &mut screen, start, false).ok()?;
             // The restored screen has been given the holder's output up to where the replay starts.
             tap.set_raw_offset(h.raw_offset + replay_from as u64);

@@ -1,3 +1,9 @@
+# A machine's own settings, for example where this checkout's `target/` lives. The file is kept out of Git, and a
+# checkout without it builds exactly as before, so CI and other machines are not affected. A checkout nested inside
+# another cargo workspace (dogr-desktop) needs it: cargo also reads the outer folder's `.cargo` settings, including its
+# target folder, so without a target folder of its own the two would build into the same one.
+include = [{ path = "local.toml", optional = true }]
+
 # Windows: the C runtime inside the exe, so a clean machine without the
 # Visual C++ redistributable runs dgrn.
 [target.x86_64-pc-windows-msvc]

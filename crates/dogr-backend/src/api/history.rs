@@ -6,7 +6,7 @@
 //! lays rows out on a blocking thread without the lock, so a terminal's output never waits for a viewer.
 
 use super::history_types::*;
-use super::history_wire::{self, Edge, Selection};
+use super::history_wire::{self, Edge, Keep, Selection};
 use super::*;
 use crate::history::live::live_lines;
 use crate::history::metrics::{Answer, Layout, scan, stored_height};
@@ -295,6 +295,25 @@ fn count(source: &Source, end: u64, cols: u16, wait: Duration) -> Result<Counted
     Ok(Counted { total: Some(total), progress: None, healthy: history.healthy() })
 }
 
+/// What a page may cost: the `max_bytes` of a fetch, and whether its rows are counted as text only.
+#[derive(Clone, Copy)]
+struct Budget {
+    /// The most the rows of the page may cost together (`history_wire::costs`).
+    max: usize,
+    /// The page is sent as text only (`plain`), so its rows cost what they cost in that form.
+    plain: bool,
+}
+
+/// The index of the row an `around` page is centered on: the last row at or above the anchor, so a `sub_wrap` past the
+/// end of its line is that line's last row, and an anchor below the page (an evicted line) is its first row.
+///
+/// * `rows` - the page's rows, in order.
+/// * `anchor` - the place the page was made around.
+// TEST: api/history/tests.rs[a_page_over_its_budget_is_cut_away_from_the_row_asked_for_and_says_so]
+fn center(rows: &[crate::history::reflow::VisualRow], anchor: Anchor) -> usize {
+    rows.iter().rposition(|r| (r.seq, r.sub_wrap) <= (anchor.seq, anchor.sub_wrap)).unwrap_or(0)
+}
+
 /// The page asked for, and the scrollbar numbers of its first row and of the whole terminal when the width is counted.
 ///
 /// * `source` - the lines.
@@ -303,12 +322,16 @@ fn count(source: &Source, end: u64, cols: u16, wait: Duration) -> Result<Counted
 /// * `limit` - the most rows in the page.
 /// * `place` - where the page is. A scrollbar row waits a little for the counts; any other place only uses counts
 ///   that exist already, because a page must not start a count the viewer did not ask for.
+/// * `budget` - what the page may cost; rows over it are cut away at the end away from `place`, before the scrollbar
+///   numbers are taken, so they describe the page that is sent.
+// TEST: api/history/tests.rs[a_page_over_its_budget_is_cut_away_from_the_row_asked_for_and_says_so]
 fn fetch_page(
     source: &Source,
     bounds: Bounds,
     cols: u16,
     limit: usize,
     place: Place,
+    budget: Option<Budget>,
 ) -> Result<(pager::Page, Option<(u64, u64)>), RpcError> {
     let metrics = source.history.metrics();
     let (at, layout) = match place {
@@ -337,7 +360,21 @@ fn fetch_page(
             (At::Around(anchor), Some(layout))
         }
     };
-    let page = pager::page(source, bounds, cols, limit, at).map_err(unreadable)?;
+    let mut page = pager::page(source, bounds, cols, limit, at).map_err(unreadable)?;
+    if let Some(budget) = budget {
+        let keep = match at {
+            // The rows next to the anchor stay: above it for `before` and `tail`, below it for `after`.
+            At::Before(_) | At::Tail { .. } => Keep::Newest,
+            At::After(_) => Keep::Oldest,
+            At::Around(anchor) => Keep::Around(center(&page.rows, anchor)),
+        };
+        let kept = history_wire::fit(&history_wire::costs(&page.rows, budget.plain), keep, budget.max);
+        // A row cut away is a row more of the terminal on that side, which the viewer fetches next from the anchor.
+        page.more_before |= kept.start > 0;
+        page.more_after |= kept.end < page.rows.len();
+        page.rows.truncate(kept.end);
+        page.rows.drain(..kept.start);
+    }
     let numbers = match (&layout, page.rows.first()) {
         (Some(layout), Some(first)) => {
             let first_row =
@@ -357,12 +394,17 @@ pub(super) async fn terminal_history_fetch(
     width(p.cols)?;
     let place = at(&p.target, p.cols)?;
     let limit = p.limit.filter(|n| *n > 0).unwrap_or(u32::from(p.rows)).clamp(1, MAX_ROWS) as usize;
+    if p.max_bytes == Some(0) {
+        return Err(RpcError::invalid_params("max_bytes is at least 1"));
+    }
+    let plain = p.plain == Some(true);
+    let budget = p.max_bytes.map(|max| Budget { max: max as usize, plain });
     let (source, bounds) = snapshot(core, id)?;
     let live_start_seq = source.live_start;
-    let (page, numbers) = blocking(move || fetch_page(&source, bounds, p.cols, limit, place)).await?;
+    let (page, numbers) = blocking(move || fetch_page(&source, bounds, p.cols, limit, place, budget)).await?;
     let anchor = |r: &crate::history::reflow::VisualRow| Anchor { seq: r.seq, sub_wrap: r.sub_wrap };
     let (head_anchor, tail_anchor) = (page.rows.first().map(anchor), page.rows.last().map(anchor));
-    let (styles, links, rows) = history_wire::encode(&page.rows);
+    let (styles, links, rows) = history_wire::encode(&page.rows, plain);
     Ok(HistoryFetchResult {
         styles,
         links,

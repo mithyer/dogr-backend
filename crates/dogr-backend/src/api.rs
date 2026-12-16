@@ -29,6 +29,8 @@ pub const FEATURES: &[&str] = &[
     "paged_history",
     // A client can search a terminal's whole history in windows of lines: `terminal.history.search`.
     "disk_search",
+    // `terminal.history.fetch` takes `max_bytes` (a page is cut to a cost) and `plain` (text only, no styles or links).
+    "history_fetch_options",
     crate::network::FEATURE,
 ];
 

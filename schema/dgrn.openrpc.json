@@ -4250,6 +4250,32 @@
           }
         },
         {
+          "description": "The most the page may cost a viewer that keeps it, at least 1, counted as `docs/dogr-backend/api.md` 4.3 says\n(64 bytes a row, 48 a run, the text, and a link's text each time a run uses it). A page over it is cut at the\nend away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the\nnext call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.\nA core older than the feature `history_fetch_options` ignores it.",
+          "name": "max_bytes",
+          "required": false,
+          "schema": {
+            "description": "The most the page may cost a viewer that keeps it, at least 1, counted as `docs/dogr-backend/api.md` 4.3 says\n(64 bytes a row, 48 a run, the text, and a link's text each time a run uses it). A page over it is cut at the\nend away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the\nnext call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.\nA core older than the feature `history_fetch_options` ignores it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only the text: no styles and no links. Every row is one run of style 0 (the default style, the only entry of\n`styles`; an empty row has no run), and `links` is empty. For a search preview or a copy, which need no colors; it also costs far less\nwhere the page is many-colored. Default `false`. A core older than `history_fetch_options` ignores it.",
+          "name": "plain",
+          "required": false,
+          "schema": {
+            "description": "Only the text: no styles and no links. Every row is one run of style 0 (the default style, the only entry of\n`styles`; an empty row has no run), and `links` is empty. For a search preview or a copy, which need no colors; it also costs far less\nwhere the page is many-colored. Default `false`. A core older than `history_fetch_options` ignores it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The viewer's height; the page has this many rows unless `limit` says otherwise.",
           "name": "rows",
           "required": true,

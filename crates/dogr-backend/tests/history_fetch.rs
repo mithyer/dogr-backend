@@ -92,6 +92,98 @@ fn colors_and_links_come_back_from_the_disk_and_from_the_screen() {
     assert!(pages[0]["live_start_seq"].as_u64().unwrap() > 0);
 }
 
+/// A fetch of 100 rows at most, with the options of `extra` (`max_bytes`, `plain`) added to its params.
+fn fetch_with(c: &mut Conn, t: &str, target: Value, extra: Value) -> Value {
+    let mut params = json!({"terminal": t, "cols": 80, "rows": 24, "target": target, "limit": 100});
+    params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    call(c, "terminal.history.fetch", params)
+}
+
+/// What a page costs as `max_bytes` counts it: 64 a row, 48 a run, the text and a link's text for each run that has it.
+fn cost(page: &Value) -> usize {
+    let links = |run: &Value| run["l"].as_u64().map_or(0, |l| page["links"][l as usize].as_str().unwrap().len());
+    let rows = page["rows"].as_array().unwrap();
+    let runs = rows.iter().flat_map(|r| r["runs"].as_array().unwrap());
+    64 * rows.len() + runs.map(|run| 48 + run["text"].as_str().unwrap().len() + links(run)).sum::<usize>()
+}
+
+// TEST target for api/history.rs[fetch_page]
+#[test]
+fn pages_cut_to_a_cost_still_cover_every_line_once_and_keep_the_row_asked_for() {
+    let s = small_memory();
+    let t = run(&s, &["sh", "-c", &script(&s, &format!("{COUNT_TO_3000}; w go"))]);
+    wait_until("the last line", || text(&s, &t).contains("n3000"));
+    let mut c = s.connect();
+    let all = all_rows(&mut c, &t, 80);
+
+    // Backwards from the newest, 3,000 bytes a page: about 25 rows instead of 100, and each line once, in order.
+    let (mut texts, mut pages) = (Vec::new(), 0);
+    let mut page = fetch_with(&mut c, &t, json!({"tail": true}), json!({"max_bytes": 3000}));
+    loop {
+        pages += 1;
+        let rows = page["rows"].as_array().unwrap();
+        assert!(cost(&page) <= 3000 && !rows.is_empty(), "{} rows cost {}", rows.len(), cost(&page));
+        texts.splice(0..0, rows.iter().map(row_text));
+        if page["has_more_before"] != true {
+            break;
+        }
+        let before = page["head_anchor"].clone();
+        page = fetch_with(&mut c, &t, json!({"before": before}), json!({"max_bytes": 3000}));
+    }
+    assert!(pages > 100, "{pages} pages: a page of 100 rows is cut well below that");
+    assert_eq!(texts, all.iter().map(|r| r.1.clone()).collect::<Vec<_>>());
+
+    // Forwards from the oldest row, the same.
+    let mut forward = vec![all[0].1.clone()];
+    let mut page = fetch_with(&mut c, &t, json!({"after": all[0].0}), json!({"max_bytes": 3000}));
+    loop {
+        assert!(cost(&page) <= 3000);
+        forward.extend(page["rows"].as_array().unwrap().iter().map(row_text));
+        if page["has_more_after"] != true {
+            break;
+        }
+        let after = page["tail_anchor"].clone();
+        page = fetch_with(&mut c, &t, json!({"after": after}), json!({"max_bytes": 3000}));
+    }
+    assert_eq!(forward, texts);
+
+    // A page around a row stays around it, and says both sides go on.
+    let around = fetch_with(&mut c, &t, json!({"around": {"anchor": all[1000].0}}), json!({"max_bytes": 700}));
+    let rows = around["rows"].as_array().unwrap();
+    let at = rows.iter().position(|r| row_text(r) == all[1000].1).expect("the row asked for");
+    assert!(rows.len() < 10 && at > 0 && at + 1 < rows.len(), "{} rows, the one asked for is {at}", rows.len());
+    assert_eq!((around["has_more_before"].clone(), around["has_more_after"].clone()), (json!(true), json!(true)));
+
+    // One row is always sent, however little is allowed.
+    let one = fetch_with(&mut c, &t, json!({"tail": true}), json!({"max_bytes": 1}));
+    assert_eq!((one["rows"].as_array().unwrap().len(), one["has_more_before"].clone()), (1, json!(true)));
+}
+
+// TEST target for api/history_wire.rs[encode]
+#[test]
+fn a_plain_page_has_the_same_text_with_no_styles_and_no_links() {
+    let s = small_memory();
+    let styled = "printf '\\033[38;2;152;195;121mgreen\\033[0m \\033[4:3;58;5;1mcurly\\033[0m \\033]8;;http://x.test/a\\007link\\033]8;;\\007\\n'";
+    let t = run(&s, &["sh", "-c", &script(&s, &format!("{styled}; w go"))]);
+    wait_until("the line", || text(&s, &t).contains("link"));
+    let mut c = s.connect();
+    let colored = fetch_with(&mut c, &t, json!({"tail": true}), json!({}));
+    let plain = fetch_with(&mut c, &t, json!({"tail": true}), json!({"plain": true}));
+    let texts = |page: &Value| page["rows"].as_array().unwrap().iter().map(row_text).collect::<Vec<_>>();
+    assert_eq!(texts(&plain), texts(&colored));
+    assert!(texts(&plain).contains(&"green curly link".to_string()));
+    // The colored page has the line's styles and its link; the plain one has neither, and a run for each row.
+    assert!(colored["styles"].as_array().unwrap().len() > 1 && !colored["links"].as_array().unwrap().is_empty());
+    assert_eq!(plain["styles"].as_array().unwrap().len(), 1);
+    assert!(plain["links"].as_array().unwrap().is_empty());
+    for row in plain["rows"].as_array().unwrap() {
+        let runs = row["runs"].as_array().unwrap();
+        assert!(runs.len() <= 1 && runs.iter().all(|r| r["s"] == 0 && r.get("l").is_none()), "{row}");
+    }
+    // The same option on the cost: the plain page costs less than the colored one for the same budget.
+    assert!(cost(&plain) < cost(&colored), "{} and {}", cost(&plain), cost(&colored));
+}
+
 #[test]
 fn an_anchor_that_was_evicted_gives_the_oldest_rows_and_says_so() {
     let s = small_memory_with("history_disk_mb = 1\n");
@@ -182,6 +274,9 @@ fn a_call_that_names_no_rows_or_two_kinds_or_no_width_is_refused() {
     assert_eq!(kind(&mut c, with(80, json!({"tail": true, "after": {"seq": 0}}))), "invalid_params");
     assert_eq!(kind(&mut c, with(80, json!({"before": {"seq": 0}, "scroll_up": 3}))), "invalid_params");
     assert_eq!(kind(&mut c, with(0, json!({"tail": true}))), "invalid_params");
+    let mut empty_budget = with(80, json!({"tail": true}));
+    empty_budget["max_bytes"] = json!(0);
+    assert_eq!(kind(&mut c, empty_budget), "invalid_params", "a budget of nothing");
     assert_eq!(
         kind(&mut c, json!({"terminal": "t999", "cols": 80, "rows": 24, "target": {"tail": true}})),
         "not_found"

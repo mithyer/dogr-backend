@@ -24,7 +24,7 @@ fn equal_neighbors_make_one_run_and_each_style_and_link_is_listed_once() {
         "\x1b[31;1mer\x1b[0mr\x1b[38;2;1;2;3mx\x1b[0m \x1b[31;1mer\x1b[0m\x1b]8;;http://a\x07link\x1b]8;;\x07!\r\n",
         1,
     );
-    let (styles, links, out) = encode(&rows);
+    let (styles, links, out) = encode(&rows, false);
     assert_eq!(links, ["http://a"]);
     let runs: Vec<_> = out[0].runs.iter().map(|r| (r.text.as_str(), r.s, r.l)).collect();
     // `er` (red, bold) / `r` (default) / `x` (rgb) / ` ` (default) / `er` (red, bold again: the same style) / `link`
@@ -42,7 +42,7 @@ fn equal_neighbors_make_one_run_and_each_style_and_link_is_listed_once() {
 #[test]
 fn a_wide_character_is_one_character_of_two_columns_and_blank_cells_are_spaces() {
     let rows = paint(40, "a你\x1b[3Cb\r\n", 1);
-    let (_, _, out) = encode(&rows);
+    let (_, _, out) = encode(&rows, false);
     assert_eq!(out[0].runs.len(), 1);
     assert_eq!(out[0].runs[0].text, "a你   b", "the cells jumped over were never written: spaces");
     assert_eq!(out[0].cells, 7, "a, two columns, three blanks, b");
@@ -51,15 +51,59 @@ fn a_wide_character_is_one_character_of_two_columns_and_blank_cells_are_spaces()
 #[test]
 fn the_colors_of_the_background_and_the_underline_are_there_only_when_set() {
     let rows = paint(20, "\x1b[48;5;9;4:3;58;2;9;8;7mx\r\n", 1);
-    let (styles, _, _) = encode(&rows);
+    let (styles, _, _) = encode(&rows, false);
     assert_eq!(styles[0].bg, Some(HistoryColor::Ansi(9)));
     assert_eq!(styles[0].uc, Some(HistoryColor::Rgb([9, 8, 7])));
     assert_eq!(styles[0].flags >> 8, 3, "curly underline");
     let json = serde_json::to_value(&styles[0]).unwrap();
     assert_eq!(json["fg"], "default");
     assert_eq!(json["bg"], serde_json::json!({"ansi": 9}));
-    let plain = serde_json::to_value(&encode(&paint(5, "a\r\n", 1)).0[0]).unwrap();
+    let plain = serde_json::to_value(&encode(&paint(5, "a\r\n", 1), false).0[0]).unwrap();
     assert!(plain["bg"].is_null() && plain.get("uc").is_none(), "{plain}");
+}
+
+#[test]
+fn a_plain_page_is_one_run_of_the_default_style_and_has_no_links() {
+    let rows = paint(40, "\x1b[31;1mer\x1b[0mr \x1b]8;;http://a\x07link\x1b]8;;\x07\r\n", 1);
+    let (styles, links, out) = encode(&rows, true);
+    assert!(links.is_empty(), "{links:?}");
+    assert_eq!(styles.len(), 1);
+    assert_eq!((styles[0].fg, styles[0].bg, styles[0].uc, styles[0].flags), (HistoryColor::Default, None, None, 0));
+    let runs: Vec<_> = out[0].runs.iter().map(|r| (r.text.as_str(), r.s, r.l)).collect();
+    assert_eq!(runs, [("err link", 0, None)]);
+    assert_eq!(out[0].cells, 8, "the cells are the same, only their paint is left out");
+}
+
+#[test]
+fn a_rows_cost_counts_its_runs_its_text_and_its_links_and_a_plain_row_is_cheaper() {
+    // `ab` (one run), `err` (red `er` then `r`: two runs) and a link `link` to `http://a` (8 bytes).
+    let rows = paint(40, "ab\r\n\x1b[31mer\x1b[0mr\r\n\x1b]8;;http://a\x07link\x1b]8;;\x07\r\n", 3);
+    assert_eq!(
+        costs(&rows, false),
+        [ROW_COST + RUN_COST + 2, ROW_COST + 2 * RUN_COST + 3, ROW_COST + RUN_COST + 4 + 8]
+    );
+    assert_eq!(costs(&rows, true), [ROW_COST + RUN_COST + 2, ROW_COST + RUN_COST + 3, ROW_COST + RUN_COST + 4]);
+    assert!(costs(&[], false).is_empty());
+}
+
+#[test]
+fn a_page_over_its_budget_keeps_the_rows_nearest_the_place_asked_for() {
+    let c = [10, 20, 30, 40, 50];
+    assert_eq!(fit(&c, Keep::Newest, 100), 3..5, "40 + 50, then 30 would make 120");
+    assert_eq!(fit(&c, Keep::Oldest, 100), 0..4, "10 + 20 + 30 + 40 is exactly 100: it fits");
+    assert_eq!(fit(&c, Keep::Around(2), 100), 0..4, "30, then 20 above, then 40 below, then 10 above");
+    assert_eq!(fit(&c, Keep::Around(2), 90), 1..4, "30, 20, 40: the 10 above would make 100");
+    assert_eq!(fit(&c, Keep::Newest, 1000), 0..5, "a page that fits is whole");
+    assert_eq!(fit(&c, Keep::Around(9), 60), 4..5, "a center past the end is the last row");
+}
+
+#[test]
+fn one_row_always_stays_and_no_rows_stay_none() {
+    let c = [500, 600];
+    assert_eq!(fit(&c, Keep::Newest, 1), 1..2);
+    assert_eq!(fit(&c, Keep::Oldest, 1), 0..1);
+    assert_eq!(fit(&c, Keep::Around(1), 1), 1..2);
+    assert_eq!(fit(&[], Keep::Around(0), 100), 0..0);
 }
 
 fn edge(seq: u64, sub_wrap: u32, col: u32) -> Edge {

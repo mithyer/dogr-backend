@@ -6,6 +6,12 @@ use crate::history::reflow::VisualRow;
 use ghostty_vt::{Cell, Color, Style, Wide};
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::ops::Range;
+
+/// What a row costs a viewer besides its runs, as `max_bytes` of a fetch counts it: its numbers and its list of runs.
+const ROW_COST: usize = 64;
+/// What a run costs a viewer besides its text: the run, and its entry in the table of styles.
+const RUN_COST: usize = 48;
 
 fn color(c: Color) -> Option<HistoryColor> {
     match c {
@@ -31,10 +37,12 @@ fn index_of<K: std::hash::Hash + Eq + Clone, V>(
 /// Encode rows as runs of text over a table of styles and one of links, each entry once however often it is used.
 ///
 /// * `rows` - the rows, as laid out for the viewer's width.
+/// * `plain` - only the text: every cell counts as unstyled and unlinked, so a row is one run of style 0 (the default
+///   style, the only entry of the table) and the links table is empty.
 ///
 /// Returns the styles, the links and the rows.
 // TEST: api/history_wire/tests.rs
-pub fn encode(rows: &[VisualRow]) -> (Vec<HistoryStyle>, Vec<String>, Vec<HistoryRow>) {
+pub fn encode(rows: &[VisualRow], plain: bool) -> (Vec<HistoryStyle>, Vec<String>, Vec<HistoryRow>) {
     let (mut styles, mut style_ids) = (Vec::new(), HashMap::<Style, u32>::new());
     let (mut links, mut link_ids) = (Vec::new(), HashMap::<String, u32>::new());
     let mut out = Vec::with_capacity(rows.len());
@@ -49,8 +57,10 @@ pub fn encode(rows: &[VisualRow]) -> (Vec<HistoryStyle>, Vec<String>, Vec<Histor
                 Wide::SpacerTail | Wide::SpacerHead => continue,
             };
             columns += width;
-            let s = index_of(&mut style_ids, &mut styles, &cell.style, style_of(&cell.style));
-            let l = cell.link.as_ref().map(|uri| index_of(&mut link_ids, &mut links, uri, uri.clone()));
+            let style = if plain { Style::default() } else { cell.style };
+            let s = index_of(&mut style_ids, &mut styles, &style, style_of(&style));
+            let link = cell.link.as_ref().filter(|_| !plain);
+            let l = link.map(|uri| index_of(&mut link_ids, &mut links, uri, uri.clone()));
             // A cell that was never written is a blank.
             let text = if cell.text.is_empty() { " " } else { cell.text.as_str() };
             match runs.last_mut() {
@@ -67,6 +77,78 @@ pub fn encode(rows: &[VisualRow]) -> (Vec<HistoryStyle>, Vec<String>, Vec<Histor
         });
     }
     (styles, links, out)
+}
+
+/// What each row would cost a viewer that keeps the page, as `max_bytes` of a fetch counts it: the row, each of its
+/// runs, their text, and the text of a link each time a run uses it. An estimate that always gives the same number for
+/// the same rows, close to what a Rust viewer holds for them, not a measure of any one program's memory.
+///
+/// * `rows` - the rows, as laid out for the viewer's width.
+/// * `plain` - as for [`encode`]: the cost of the rows in the text-only form.
+///
+/// Returns one number for each row, in order.
+// TEST: api/history_wire/tests.rs[a_rows_cost_counts_its_runs_its_text_and_its_links_and_a_plain_row_is_cheaper]
+pub fn costs(rows: &[VisualRow], plain: bool) -> Vec<usize> {
+    rows.iter()
+        .map(|row| {
+            // One row at a time: its own tables hold just what it uses.
+            let (_, links, mut encoded) = encode(std::slice::from_ref(row), plain);
+            let runs = encoded.pop().map_or_else(Vec::new, |r| r.runs);
+            let link_text = |run: &HistoryRun| run.l.map_or(0, |l| links[l as usize].len());
+            ROW_COST + runs.iter().map(|run| RUN_COST + run.text.len() + link_text(run)).sum::<usize>()
+        })
+        .collect()
+}
+
+/// Which rows of a page stay when it is over its budget: the ones nearest the place the viewer asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// The last rows: a page of the rows above an anchor (`before`, `tail`) keeps those next to the anchor.
+    Newest,
+    /// The first rows: a page of the rows below an anchor (`after`).
+    Oldest,
+    /// The rows around this one, as many above as below: a page centered on a row (`around`).
+    Around(usize),
+}
+
+/// The rows of a page that fit a budget.
+///
+/// * `costs` - what each row of the page costs, from [`costs`].
+/// * `keep` - which rows stay.
+/// * `max` - the most the rows may cost together. One row always stays, however much it costs, so a page that was
+///   asked for is never empty and a viewer that pages always moves on.
+///
+/// Returns the range of the rows that stay; empty only when there are no rows.
+// TEST: api/history_wire/tests.rs[a_page_over_its_budget_keeps_the_rows_nearest_the_place_asked_for]
+pub fn fit(costs: &[usize], keep: Keep, max: usize) -> Range<usize> {
+    let n = costs.len();
+    if n == 0 {
+        return 0..0;
+    }
+    // The first row taken is the one nearest the place; each next one is the next nearest, on the side `keep` names.
+    let (mut start, mut end) = match keep {
+        Keep::Newest => (n - 1, n),
+        Keep::Oldest => (0, 1),
+        Keep::Around(center) => (center.min(n - 1), center.min(n - 1) + 1),
+    };
+    let mut used = costs[start..end].iter().sum::<usize>();
+    loop {
+        let mut grew = false;
+        // Around grows both ways, a row above and then a row below, so the row asked for stays in the middle.
+        if keep != Keep::Oldest && start > 0 && used + costs[start - 1] <= max {
+            start -= 1;
+            used += costs[start];
+            grew = true;
+        }
+        if keep != Keep::Newest && end < n && used + costs[end] <= max {
+            used += costs[end];
+            end += 1;
+            grew = true;
+        }
+        if !grew {
+            return start..end;
+        }
+    }
 }
 
 fn style_of(s: &Style) -> HistoryStyle {

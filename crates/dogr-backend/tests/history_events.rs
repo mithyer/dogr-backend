@@ -71,5 +71,7 @@ fn the_core_says_it_pages_history() {
     let s = small_memory();
     s.json(&["server", "start"]);
     let hello = s.connect().call(1, "hello", json!({}));
-    assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("paged_history")), "{hello}");
+    let features = hello["result"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("paged_history")), "{hello}");
+    assert!(features.contains(&json!("history_fetch_options")), "max_bytes and plain on a fetch: {hello}");
 }

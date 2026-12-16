@@ -91,6 +91,16 @@ pub struct HistoryFetchParams {
     pub target: HistoryTarget,
     /// The most rows to return, at most 512. Default `rows`.
     pub limit: Option<u32>,
+    /// The most the page may cost a viewer that keeps it, at least 1, counted as `docs/dogr-backend/api.md` 4.3 says
+    /// (64 bytes a row, 48 a run, the text, and a link's text each time a run uses it). A page over it is cut at the
+    /// end away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the
+    /// next call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.
+    /// A core older than the feature `history_fetch_options` ignores it.
+    pub max_bytes: Option<u32>,
+    /// Only the text: no styles and no links. Every row is one run of style 0 (the default style, the only entry of
+    /// `styles`; an empty row has no run), and `links` is empty. For a search preview or a copy, which need no colors; it also costs far less
+    /// where the page is many-colored. Default `false`. A core older than `history_fetch_options` ignores it.
+    pub plain: Option<bool>,
 }
 
 /// A color as the program set it. The viewer picks the real color from its own theme.

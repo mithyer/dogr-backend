@@ -137,7 +137,7 @@ fn fetch_page_after_concurrent_cut_keeps_consistent_visual_rows() {
 
     history.cut();
     let (page, numbers) =
-        fetch_page(&source, bounds, 80, 20, Place::At(At::After(Anchor { seq: 0, sub_wrap: 0 }))).unwrap();
+        fetch_page(&source, bounds, 80, 20, Place::At(At::After(Anchor { seq: 0, sub_wrap: 0 })), None).unwrap();
     assert_eq!(page.rows.len(), 20);
     if let Some((first_row, total_rows)) = numbers {
         assert!(
@@ -145,6 +145,76 @@ fn fetch_page_after_concurrent_cut_keeps_consistent_visual_rows() {
             "inconsistent scrollbar numbers for 20 rows from seq 1: first_visual_row={first_row}, total_visual_rows={total_rows}"
         );
     }
+}
+
+/// The ids of a page's rows, to compare which rows a budget kept.
+fn ids(rows: &[crate::history::reflow::VisualRow]) -> Vec<(u64, u32)> {
+    rows.iter().map(|r| (r.seq, r.sub_wrap)).collect()
+}
+
+// TEST target for api/history.rs[fetch_page, center]
+#[test]
+fn a_page_over_its_budget_is_cut_away_from_the_row_asked_for_and_says_so() {
+    let scratch = fixture::Scratch::new();
+    let history = fixture::filled(&scratch, fixture::small(), 200, fixture::mixed);
+    let source = Source { live_start: history.next_seq(), history, live: Vec::new(), alt_screen: false };
+    let bounds = Bounds { base: 0, end: 200 };
+    let anchor = Anchor { seq: 100, sub_wrap: 0 };
+    // Counted at this width, so the pages come with the numbers of the scrollbar.
+    let counted = source.history.metrics().ask(&source.history, 80, Duration::from_secs(5));
+    assert!(matches!(counted, Answer::Ready(_)));
+    let places = [
+        Place::At(At::Before(anchor)),
+        Place::At(At::After(anchor)),
+        Place::At(At::Around(anchor)),
+        Place::At(At::Tail { scroll_up: 0, scroll_cols: 80 }),
+    ];
+    for place in places {
+        let name = match &place {
+            Place::At(At::Before(_)) => "before",
+            Place::At(At::After(_)) => "after",
+            Place::At(At::Around(_)) => "around",
+            _ => "tail",
+        };
+        let again = || match &place {
+            Place::At(at) => Place::At(*at),
+            Place::Row(row) => Place::Row(*row),
+        };
+        let (whole, whole_numbers) = fetch_page(&source, bounds, 80, 40, again(), None).unwrap();
+        assert_eq!(whole.rows.len(), 40, "{name}");
+        // A budget of the cost of the middle ten rows: the page is cut, and never to nothing.
+        let costs = history_wire::costs(&whole.rows, false);
+        let max = costs[15..25].iter().sum::<usize>();
+        let budget = Some(Budget { max, plain: false });
+        let (cut, numbers) = fetch_page(&source, bounds, 80, 40, again(), budget).unwrap();
+        assert!(!cut.rows.is_empty() && cut.rows.len() < whole.rows.len(), "{name}: {}", cut.rows.len());
+        let kept = history_wire::costs(&cut.rows, false).iter().sum::<usize>();
+        assert!(kept <= max, "{name}: the rows kept cost {kept} of {max}");
+        // The rows kept are one run of the whole page: the same rows, none skipped.
+        let (all, some) = (ids(&whole.rows), ids(&cut.rows));
+        let start = all.iter().position(|id| *id == some[0]).unwrap();
+        assert_eq!(all[start..start + some.len()], some[..], "{name}");
+        match name {
+            "before" | "tail" => assert_eq!(start + some.len(), all.len(), "{name} keeps the newest rows"),
+            "after" => assert_eq!(start, 0, "after keeps the oldest rows"),
+            // Around: the row asked for is among those that stay.
+            _ => assert!(some.contains(&(100, 0)), "around keeps the anchor's row: {some:?}"),
+        }
+        // What was cut is more of the terminal on that side; the other side says what the whole page said.
+        assert_eq!(cut.more_before, whole.more_before || start > 0, "{name}");
+        assert_eq!(cut.more_after, whole.more_after || start + some.len() < all.len(), "{name}");
+        assert!(cut.more_before || cut.more_after, "{name}");
+        // The scrollbar numbers describe the page that is sent: its first row, not the first of the whole page.
+        let (first_row, whole_first) = (numbers.expect(name).0, whole_numbers.expect(name).0);
+        assert_eq!(first_row > whole_first, start > 0, "{name}: {first_row} and {whole_first}");
+    }
+
+    // One row stays however little the budget is.
+    let (one, _) =
+        fetch_page(&source, bounds, 80, 40, Place::At(At::After(anchor)), Some(Budget { max: 1, plain: false }))
+            .unwrap();
+    assert_eq!(one.rows.len(), 1);
+    assert!(one.more_after);
 }
 
 /// Audit #13: if the oldest segment is evicted right after `metrics.peek()`, computing the optional `visual_row`

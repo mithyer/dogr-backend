@@ -106,6 +106,41 @@ fn one_row_always_stays_and_no_rows_stay_none() {
     assert_eq!(fit(&[], Keep::Around(0), 100), 0..0);
 }
 
+/// `around` keeps "as many rows above the one it is centered on as below it" (api.md 4.3). A row below that is too dear
+/// to keep must not leave its share of the budget to the rows above: that page is all of the past and none of what
+/// came after the row asked for.
+// TEST target for api/history_wire.rs[fit]
+#[test]
+fn an_around_page_keeps_as_many_rows_above_as_below_when_one_side_is_too_dear() {
+    // Row 5 is the one asked for; the row below it costs 500 and does not fit, the two after it cost 10 each.
+    let c = [10, 10, 10, 10, 10, 10, 500, 10, 10];
+    let kept = fit(&c, Keep::Around(5), 100);
+    let (above, below) = (5 - kept.start, kept.end - 1 - 5);
+    // Both sides still have rows, so they differ by at most one row (the side above is filled first).
+    assert!(below <= above && above <= below + 1, "{above} rows above and {below} below: {kept:?}");
+}
+
+/// A viewer that raises its budget keeps every row it had: the page of a bigger budget holds the page of a smaller one.
+/// A greedy fill breaks this on `around`, where a row too dear for the side above lets the side below take the budget
+/// and the next budget up does the opposite.
+// TEST target for api/history_wire.rs[fit]
+#[test]
+fn a_bigger_budget_never_drops_a_row_a_smaller_one_kept() {
+    for c in [&[50, 10, 30][..], &[10, 50, 10, 30, 10], &[30, 10, 90, 10, 10]] {
+        for keep in [Keep::Newest, Keep::Oldest, Keep::Around(1), Keep::Around(2)] {
+            let mut last = fit(c, keep, 1);
+            for max in 2..=250 {
+                let now = fit(c, keep, max);
+                assert!(
+                    now.start <= last.start && last.end <= now.end,
+                    "{c:?} {keep:?}: {max} bytes gives {now:?} after {last:?}"
+                );
+                last = now;
+            }
+        }
+    }
+}
+
 fn edge(seq: u64, sub_wrap: u32, col: u32) -> Edge {
     Edge { seq, sub_wrap, col }
 }

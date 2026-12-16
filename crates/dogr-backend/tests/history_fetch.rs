@@ -184,6 +184,17 @@ fn a_plain_page_has_the_same_text_with_no_styles_and_no_links() {
     assert!(cost(&plain) < cost(&colored), "{} and {}", cost(&plain), cost(&colored));
 }
 
+/// The schema says what the core refuses: `max_bytes: 0` is `invalid_params`, so a client built from the schema must
+/// read a lowest value of 1 there and never offer 0.
+// TEST target for api/history_types.rs[HistoryFetchParams]
+#[test]
+fn the_schema_says_a_budget_is_at_least_one_byte() {
+    let doc = dogr_backend::api::openrpc();
+    let fetch = doc["methods"].as_array().unwrap().iter().find(|m| m["name"] == "terminal.history.fetch").unwrap();
+    let budget = fetch["params"].as_array().unwrap().iter().find(|p| p["name"] == "max_bytes").unwrap();
+    assert_eq!(budget["schema"]["minimum"], 1, "{budget}");
+}
+
 #[test]
 fn an_anchor_that_was_evicted_gives_the_oldest_rows_and_says_so() {
     let s = small_memory_with("history_disk_mb = 1\n");

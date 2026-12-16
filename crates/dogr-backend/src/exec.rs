@@ -130,6 +130,22 @@ pub fn folder(cwd: Option<&str>, from_afar: bool) -> String {
     }
 }
 
+/// [`folder`] for the core's request path. Unless the caller is from afar, `folder` asks the operating system for the
+/// core's own folder (also when `cwd` is absolute), and on macOS that call waits for the person's answer when the folder
+/// is under `~/Documents`, `~/Desktop` or `~/Downloads`. This runs it on a thread that may wait, so only the caller that
+/// needs it waits and every other call of the core is still answered.
+///
+/// # Parameters
+/// - `cwd`: the folder the caller named, if any.
+/// - `from_afar`: whether the caller is on another machine (then home is the start, not the core's folder).
+///
+/// # Returns
+/// What [`folder`] returns, or an internal error when the thread could not run the look.
+pub async fn folder_off_runtime(cwd: Option<&str>, from_afar: bool) -> Result<String, RpcError> {
+    let cwd = cwd.map(str::to_owned);
+    crate::api::blocking(move || Ok(folder(cwd.as_deref(), from_afar))).await
+}
+
 /// Runs it to the end (exit, timeout, or the core stopping) and returns what it wrote.
 pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<ExecResult, RpcError> {
     let argv = program(&p)?;
@@ -144,7 +160,7 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     };
     crate::api::not_stopping(&core.lock())?;
     let slot = Slot::take()?;
-    let cwd = folder(p.cwd.as_deref(), from_afar);
+    let cwd = folder_off_runtime(p.cwd.as_deref(), from_afar).await?;
     let token = crate::sweep::token();
     let dir = tokens_dir(&core.paths.state);
     let file = dir.join(&token);
@@ -328,6 +344,28 @@ impl Drop for Tree {
         if let Some(ender) = self.ender(child) {
             self.group.end();
             std::thread::spawn(ender);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The look for a folder is done where it may wait: not on the runtime's one thread, which answers every caller.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_call_that_may_wait_runs_off_the_runtime_thread() {
+        let runtime = std::thread::current().id();
+        let ran_on = crate::api::blocking(|| Ok(std::thread::current().id())).await.unwrap();
+        assert_ne!(ran_on, runtime);
+    }
+
+    /// Looking off the runtime thread changes no answer: the core's folder, a folder under it, and home for a caller from
+    /// afar.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_folder_is_the_same_whether_or_not_it_is_looked_up_off_the_runtime() {
+        for (cwd, afar) in [(None, false), (Some("sub"), false), (Some("sub"), true)] {
+            assert_eq!(folder_off_runtime(cwd, afar).await.unwrap(), folder(cwd, afar), "{cwd:?} afar={afar}");
         }
     }
 }

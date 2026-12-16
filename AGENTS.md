@@ -112,6 +112,10 @@ layout or a workspace to return to, it does not belong here.
   again for every rebuilt binary. Tests avoid it: `Session::program` in
   `crates/dogr-backend/tests/common/mod.rs` runs everything in `<root>/work`.
   Keep that, and start any hand-run core from `/var/tmp` or your home folder.
+- The core answers every caller on one thread. A call that can wait on the disk or on that macOS question (the
+  core's own folder, `getcwd`, is one) goes through `api::blocking`, as `exec::folder_off_runtime` does, so it holds
+  up only its own caller. A core started from a protected folder once stopped answering everything at the first
+  `terminal.run` that named no folder.
 - The same macOS question comes for a removable or network volume, and for a
   protected folder, when the binary lives there (a build on an external disk):
   every rebuild is a new program to macOS, because a plain build is signed

@@ -132,7 +132,8 @@ async fn start<'a>(
     };
     // A caller on another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
-    let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
+    // Off the runtime thread: on macOS this can wait for the person to answer a question about a protected folder.
+    let cwd = crate::exec::folder_off_runtime(p.cwd.as_deref(), from_afar).await?;
     let env = child_env(crate::platform::program_env().await, p.env.clone());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.

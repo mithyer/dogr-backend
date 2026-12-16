@@ -128,6 +128,14 @@ layout or a workspace to return to, it does not belong here.
   across rebuilds. Without the variables nothing changes: CI and releases
   never use it (`scripts/mac-sign` does that). Switching it on or off rebuilds
   everything once, and the first run after switching asks once more.
+- How that question looks in a test run (seen 2026-12-17, macOS 27, build on an external disk): every test that starts
+  a core fails after 25 s with `launchd startup failed ... no detach connection within 10 s ... state = running`
+  and `no holder: holder did not start within 15 s`. Nothing is wrong in the code: the detached core waits in dyld,
+  before `main`, for an answer about opening its own binary (`sample <pid>` shows `dyld4::open`), and nobody sees the
+  question. `master` fails the same way. To run the tests without answering anything, build them onto the internal
+  disk for that run: `CARGO_TARGET_DIR=/tmp/dogr-bk-target cargo test --locked -p dogr-backend` (all 53 test targets
+  passed: 944 tests, 5 ignored, about 320 s of test time; `foreground` took 2.3 s there and failed after 27 s on the
+  external disk). The `dgrn-dev` signing above is the lasting fix for a build kept on the external disk.
 - Build output goes where cargo's own `CARGO_TARGET_DIR` says, `target/` when it
   is unset. A machine may point it elsewhere (say, a bigger disk), and
   `AGENTS.local.md` says where this one does: read it before running `cargo` or

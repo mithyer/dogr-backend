@@ -1,126 +1,69 @@
 # dogr-backend (`dgrn`)
 
-`dgrn` runs programs and coding agents in terminals that stay alive after you leave.
-Agents can start other agents, send them work, and hear back; you can attach to any terminal and take over.
+A fork of [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), built for the `dogr-desktop` app.
 
-Core draws nothing. Use it from your shell, an agent, or your own app.
+## Compared with herdr-core
 
-This is `mithyer/dogr-backend`, a fork of [herdrdev/herdr-core](https://github.com/herdrdev/herdr-core) built for the `dogr-desktop` app.
-It is renamed throughout (`dgrn` for `hc`, `DGRN_*` for `HC_*`), so it runs on the same machine as an installed `herdr-core` without touching it.
-Upstream changes come in through `scripts/rebrand.py`; [AGENTS.md](AGENTS.md) has the steps.
-Versions read `<herdr-core version>-d<build>`, such as `0.1.23-d5`. The part before `-d` is the upstream release the build is based on. The build number only goes up and never restarts from 1 when that part changes.
+Based on herdr-core 0.1.23. The tables list what `dgrn` changes; everything else is herdr-core as it is.
+
+### Shipped
+
+| Direction | herdr-core | dgrn | Advantage |
+| --- | --- | --- | --- |
+| **Runs beside herdr-core** | `hc`, `HC_*`, `herdr-core` folders, socket and service names | Renamed throughout: `dgrn`, `DGRN_*`, `dogr-backend` folders, socket and service names | Install both on one machine; neither touches the other's terminals, state or service |
+| **Scrollback** | Kept in memory only, 5 MiB per terminal; older lines are lost | Every terminal's text also goes to disk in rotating segments, 64 MiB per terminal and 1 GiB in all by default, oldest first (`history_disk_mb = 0` turns it off). Text a `clear` or a reset wiped is left out | `dgrn read web --lines 20000` reaches far past the screen; history stays until the terminal is removed, through core restarts |
+| **Crash recovery** | The screen snapshot is written when the core exits or hands over | Checkpoints are written while the terminal runs; after a core crash its history resumes from the last one | No lines lost or repeated after a crash |
+| **History API for apps** | A viewer attaches to the raw stream and keeps its own copy of the scrollback | `terminal.history.fetch`, `copy` and `metrics`, plus `history` events: pages around an anchor, styled and run-length encoded with semantic colors, laid out at the viewer's own width (wide CJK and emoji counted exactly) | A viewer holds a window, not the whole scrollback; scrollbars get exact row counts; windows of different widths show one terminal and keep their own themes |
+| **Search** | The viewer searches what it holds | `terminal.history.search` reads the live screen and the disk backwards in pages, can be cancelled, and works on other machines too | Find text that is older than any viewer's memory |
+| **Light clients** | — | `fetch` takes `max_bytes` (cut a page to a cost) and `plain` (text only, no styles or links) | A slow link or a search-only client asks for less |
+| **A macOS folder prompt** | A call that waits on macOS's "allow access to this folder" question can hold up every caller | Only the call that needed the answer waits | Other terminals and calls keep running while the question is open |
+| **Updates** | `hc update` follows herdr-core's releases | `dgrn update` follows this repository's [GitHub releases](https://github.com/mithyer/dogr-backend/releases) (`DGRN_RELEASES_URL` points elsewhere) and orders `-d<build>` versions | An update of one never installs the other |
+
+- The new calls are advertised in `hello.features` (`paged_history`, `disk_search`, `history_fetch_options`), so `dgrn attach` and clients that ignore history work unchanged. History does not store alternate-screen content or Kitty graphics.
+- Versions read `<herdr-core version>-d<build>`, such as `0.1.23-d5`: the part before `-d` is the herdr-core release the build is based on, and the build number only goes up, so it alone orders builds.
+- Upstream changes are merged through `scripts/rebrand.py` ([AGENTS.md](AGENTS.md) has the steps), fixes made after the last herdr-core release included. For example, an agent waiting at a startup question counts as blocked: `dgrn wait` returns and `dgrn send` refuses.
+
+### Planned
+
+| Direction | herdr-core | dgrn (design only, not built) | Advantage |
+| --- | --- | --- | --- |
+| **Size ownership** | Focusing a pane, clicking in it or dragging its scrollbar takes the terminal's size from the other viewers, which then reflow | `terminal.claim_size`: a viewer takes the size on typing or an explicit "take control"; focus, click and scroll leave it alone and still send `DEC 1004` focus reports | Looking at a terminal from a second window or a phone no longer reflows it for everyone else |
+
+The design, with the on-disk format and the rollout plan, is in [docs/dogr-backend](docs/dogr-backend/README.md).
+
+### Compatibility
+
+Over SSH a `dgrn` core talks only to `dogr-backend`. The network transport keeps herdr-core's wire constants, so it may still reach herdr-core peers, but that is neither tested nor promised.
+
+## What stays the same
+
+`dgrn` runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work and hear back; you can attach to any terminal and take over. Core draws nothing: use it from your shell, an agent or your own app. Agent status comes only from the program, through OSC 7501.
 
 ## Install
-
-Build and install it from source:
-
-```sh
-just install
-```
-
-That puts `dogr-backend` in `~/.local/bin`, with a `dgrn` link beside it, and restarts the core. Running terminals keep running.
-`dogr-backend` shares nothing with an installed `herdr-core` (`hc`): its own `DGRN_*` variables, `dogr-backend` state and config folders, socket and service names let both run on one machine.
-
-Releases are GitHub releases of this repository, `https://github.com/mithyer/dogr-backend/releases`. `dgrn update`
-updates from them, and running terminals keep running. Set `DGRN_RELEASES_URL` to another releases page to use that
-one instead. The installers are release files too:
 
 ```sh
 curl -fsSL https://github.com/mithyer/dogr-backend/releases/latest/download/install.sh | sh
 ```
-When a command or app starts a stopped core, Linux and macOS load exports from
-your non-interactive login shell, including macOS `.zprofile` settings. Login
-PATH takes precedence. Directories available only in the calling shell are
-appended. Starts through systemd or launchd also keep settings from the user
-service manager, with login exports taking precedence. On Windows, programs
-use the user and system environment, including PATH.
 
-Updates and `dgrn server restart` keep the running core's environment.
-Use `dgrn server start` for a stopped core or `dgrn server restart --fresh` to
-adopt the environment of a shell outside dgrn.
-An update that starts the replacement implicitly without a saved environment
-uses the platform defaults.
+Or build from source with `just install`: it puts `dogr-backend` in `~/.local/bin` with a `dgrn` link beside it and restarts the core. Running terminals keep running either way. `dgrn update` follows this repository's GitHub releases.
 
-If saving fails, the restart still goes ahead using the start rules above.
-Saved settings expire after three minutes and cannot carry over to another boot
-on Linux or macOS. On Windows, a restart cut short by a fast reboot can reuse them
-once. A plain SIGTERM keeps terminals and screens, but does not save settings.
-The new launcher still chooses the session's location and, on macOS, whether it
-starts from SSH or launchd.
-
-See [security](docs/security.md) for the trust and signing details.
+How a stopped core gets its environment is in [Configuration](docs/configuration.md#starting-the-core-and-its-environment). Trust and signing are in [Security](docs/security.md).
 
 ## Run it and come back
 
 ```sh
 dgrn run cargo test                  # stream output and wait for it
 dgrn run --bg --name web bun dev     # start it and return
-dgrn ls                             # see live terminals
-dgrn attach web                     # take over; Ctrl+\ detaches
+dgrn ls                              # see live terminals
+dgrn attach web                      # take over; Ctrl+\ detaches
 dgrn read web --lines 100            # read without attaching
 ```
 
-Closing your viewer does not end the program.
-A waiting run checks in after 180 seconds by default, leaving the program running.
-It prints the terminal's address so you can read it or wait again.
-
-For a terminal you want to keep even if its program is lost, use `dgrn run --keep`.
-Recovery starts a fresh shell, never reruns the task.
-A normal exit or an explicit kill still ends it.
-
-To show a lost kept program's last saved screen above the new shell, set
-`restore_screen = true` in the same config.toml described below. It defaults
-to false. Changes apply at the next recovery. A divider marks where the old
-program ended; on Windows its screen is in history. `dgrn read` includes that
-old output, so scripts reading it can match text from the lost program. Each saved screen
-is consumed or discarded once, even with the setting off. A power cut that
-saves nothing starts blank.
-
-## Default shell
-
-With no program, `dgrn run --bg` starts the machine's shell: `$SHELL` (or
-`/bin/sh`) on Unix, PowerShell 7 on Windows if available, else Windows PowerShell.
-Override it in `~/.config/dogr-backend/config.toml` (Windows:
-`%APPDATA%\dogr-backend\config.toml`, or `$XDG_CONFIG_HOME/dogr-backend/config.toml`
-when set):
-
-```toml
-shell = ["nu"]
-# Windows Git Bash (literal strings keep backslashes):
-# shell = ['C:\Program Files\Git\bin\bash.exe', '--login', '-i']
-```
-
-The list is an executable followed by separate arguments, without extra path
-quoting. It must contain a nonempty executable. Changes apply to the next new
-shell or `keep` recovery, including recovery after a restart; no restart is
-needed. Running terminals, explicit programs, and quoted command lines keep
-their behavior. A bad setting reports a config error; a shell that cannot start
-reports `spawn_failed`. Recovery stays pending and retries, with errors in
-`core.log` (config) or `holder.log` (spawn); it never silently falls back to another shell.
-
-## Draft wait
-
-Sends and parent notes wait for you to send or clear an unfinished draft,
-up to 60 seconds after your last key. In the same config.toml:
-
-```toml
-notes_quiet = 3 # seconds of quiet before a parent note
-draft_wait = 60 # seconds a draft holds sends and notes; 0 keeps only the quiet pause
-```
-
-Both settings apply to the next delivery without restarting the core. Values must
-be finite seconds that fit in a duration (a negative value means 0). If the config is invalid,
-delivery uses defaults and logs the config error once in `core.log`.
-Reverse sends allow at least the default 60-second draft hold.
-A parent configured above 60 seconds can still outwait a child configured below
-that parent's limit and cause its reverse send to time out.
+Closing your viewer does not end the program. A waiting run checks in after 180 seconds by default, leaving the program running, and prints the terminal's address so you can read it or wait again. To keep a terminal even if its program is lost, use `dgrn run --keep` ([Kept terminals](docs/configuration.md#kept-terminals)).
 
 ## Agents run agents
 
-Give an agent `dgrn --skill`. It prints the agent docs in one read, including how to delegate, wait, report back, and clean up.
-
-[Templates](docs/templates.md) give an agent a command and a role.
-After saving the reviewer example from that page:
+Give an agent `dgrn --skill`: it prints the agent docs in one read, including how to delegate, wait, report back and clean up. [Templates](docs/templates.md) give an agent a command and a role. After saving the reviewer example from that page:
 
 ```sh
 dgrn templates
@@ -129,17 +72,7 @@ dgrn send review "Focus on the error path."
 dgrn read review --lines 100
 ```
 
-Agents started inside a dgrn terminal become its children.
-They can report back with `dgrn send` and wait for their children with `dgrn wait --children all`.
-The parent gets notes when a child needs attention or ends.
-Children end with their parent unless started with `--outlive-parent`.
-On Unix, ending a terminal hangs up its program and foreground job, rather than
-hunting down detached programs. Programs deliberately detached with `nohup` or
-`setsid` can keep running, including background servers (their ports stay busy).
-An unexpected holder loss still uses inherited cleanup tokens to end abandoned
-programs, including detached ones. Windows keeps its job-object cleanup.
-Terminals kept alive through an update retain their old holder's behavior until
-recreated.
+Agents started inside a dgrn terminal become its children. They report back with `dgrn send` and wait for their children with `dgrn wait --children all`; the parent gets notes when a child needs attention or ends. Children end with their parent unless started with `--outlive-parent` ([When a terminal ends](docs/configuration.md#when-a-terminal-ends)).
 
 ## Every machine
 
@@ -149,35 +82,27 @@ dgrn run --on box --cwd /srv/app cargo test
 dgrn attach box/t3
 ```
 
-Use the address returned by your run, not the example's `box/t3`.
-Programs and files stay on that machine. Your local core brings its terminals into the same list.
-[Machines](docs/machines.md) covers SSH, custom connections, remote files, and reconnecting.
+Use the address returned by your run, not the example's `box/t3`. Programs and files stay on that machine, and your local core lists its terminals with yours. [Machines](docs/machines.md) covers SSH, custom connections, remote files and reconnecting.
 
 ## Status comes from the program
 
-An agent can say it is working, done, blocked, or in error through OSC 7501, the Program Status Protocol.
-Core stores what it reports. It does not guess from screen text or recognize agent brands.
-A program that does not report status has none.
-
-Use `dgrn get review` for a snapshot or `dgrn events` to follow changes.
+An agent can say it is working, done, blocked or in error through OSC 7501, the Program Status Protocol. Core stores what it reports; it does not guess from screen text or recognize agent brands, and a program that does not report has no status. Use `dgrn get review` for a snapshot or `dgrn events` to follow changes.
 
 ## Build your own client
 
-`dgrn schema` prints the request/response API as OpenRPC with JSON Schema.
-[The API docs](schema/README.md) cover connecting, terminal streams, events, and status.
-Use `dgrn connect` to carry the protocol over stdin and stdout, including through SSH.
+`dgrn schema` prints the request/response API as OpenRPC with JSON Schema, including the `terminal.history.*` calls. [The API docs](schema/README.md) cover connecting, terminal streams, events and status. Use `dgrn connect` to carry the protocol over stdin and stdout, including through SSH.
 
 ## Docs
 
 - [Commands](docs/commands.md): generated from the binary's help.
+- [Configuration](docs/configuration.md): `config.toml`, the default shell, history limits, draft wait, how terminals end.
 - [Machines](docs/machines.md): work across machines.
 - [Templates](docs/templates.md): reusable agent roles.
-- [Security](docs/security.md): access, state, and updates.
+- [Security](docs/security.md): access, state and updates.
 - [API](schema/README.md): build a client.
-- [dogr-backend design](docs/dogr-backend/README.md): a proposal, not built yet. Disk-backed history, paged reads and search for `dogr-desktop`, with the migration plan.
+- [dogr-backend design](docs/dogr-backend/README.md): the history storage and API, and the plan for explicit size claims.
 
-For a quick lookup, run `dgrn --help` or a command's help, such as `dgrn run --help`.
-For agents, use `dgrn --skill`.
+For a quick lookup, run `dgrn --help` or a command's help, such as `dgrn run --help`. For agents, use `dgrn --skill`.
 
 ## Build from source
 
@@ -189,11 +114,6 @@ cargo build --locked -p dogr-backend
 just check
 ```
 
-`just install` installs this checkout and restarts your core. Running terminals keep running. A running core keeps its environment; if none is running, the one it starts gets only the login's own variables (PATH, HOME, USER, SHELL, locale, SSH agent and markers, display, session paths; see `scripts/restart-core.sh`), never the rest of the build shell's.
+`just install` installs this checkout and restarts your core. A running core keeps its environment; if none is running, the one it starts gets only the login's own variables (see `scripts/restart-core.sh`), never the rest of the build shell's. `just docs` refreshes the command reference and `just docs-check` checks it and the examples. See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup.
 
-`just docs` refreshes the command reference. `just docs-check` checks it and the examples; CI runs the same tests.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup and checks.
-
-License: [Apache-2.0](LICENSE). `dgrn --licenses` prints the included third-party licenses.
-After a dependency change, regenerate them with `just notices`.
+License: [Apache-2.0](LICENSE). `dgrn --licenses` prints the included third-party licenses; after a dependency change, regenerate them with `just notices`.

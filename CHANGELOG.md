@@ -1,5 +1,24 @@
 # herdr-core changelog
 
+## [0.1.23-d2] - 2026-12-17
+
+The first published release of `dogr-backend`. `0.1.23-d1` below was prepared but never published, so everything under it is part of this release too.
+
+### New
+- **A history page can be cut to a cost and sent as plain text.** `terminal.history.fetch` takes `max_bytes` (the most the page may cost a viewer that keeps it, at least 1) and `plain` (only the text: no styles and no links), so an app on a slow link or one that only searches can ask for less.
+
+### Changed
+- **The width a viewer gives to the history calls may be 1 column.** `terminal.history.fetch`, `metrics` and `search` accepted at least 2 before; now at least 1.
+- **An `around` page fills greedily.** The docs now say so, and `max_bytes` has a schema minimum of 1.
+
+### Fixed
+- **History cases found in an audit.** The text a terminal kept is now right after a core restart, in a full-screen program (alternate screen), at the storage limits, after a resize reflows the rows, and in what the history calls answer.
+- **A macOS folder question stops only its own caller.** When macOS asks the person to allow a folder for the core, only the call that needed it waits; the other calls and terminals of the core keep running.
+- **The development build links and signs the core again** with the newer cargo layout (`scripts/dev-link`); releases are not affected.
+
+### Build
+- Rust 1.100.1 and Zig 0.17.1 (the newest stable of each) are used by CI and by the release workflow.
+
 ## [0.1.23-d1] - 2026-12-15
 
 The first release of `dogr-backend`, a fork of herdr-core 0.1.23 built for the dogr-desktop app. Everything below is new compared with herdr-core.

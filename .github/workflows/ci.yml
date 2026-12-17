@@ -59,9 +59,12 @@ jobs:
           save-if: ${{ env.SAVE_CACHES }}
       - run: cargo fmt --all -- --check
       # Advisories (RustSec), licenses, sources: deny.toml.
+      # The action's own image carries Rust 1.85, whose Cargo cannot read the `include` key of .cargo/config.toml (the optional
+      # per-checkout local.toml), so cargo-deny failed with "could not load Cargo configuration". Switch it to the pinned toolchain.
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check
+          rust-version: ${{ env.RUST_TOOLCHAIN }}
       - run: git submodule update --init --depth 1 vendor/ghostty
       - run: |
           echo "$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin" >> "$GITHUB_PATH"

@@ -94,6 +94,29 @@ Full Disk Access is a single switch that covers all five and ends the questions:
 
 macOS offers no way for a program to ask for Full Disk Access with a dialog of its own, so this step is always done by hand. Release builds are signed with a fixed identity, so the answers survive updates. A development build signed ad-hoc is a new program to macOS after every rebuild and is asked again; `AGENTS.md` says how to sign development builds with one local certificate.
 
+### Telling a client that a question is waiting
+
+A question is easy to miss: it appears over whatever else is open and waits until somebody answers. A core that runs from the Dogr Backend app therefore reports the questions on screen, in the `folder_access` field of `server.status`:
+
+```json
+"folder_access": {
+  "full_disk_access": false,
+  "asking": [{"folder": "documents", "since_ms": 1797494670924}],
+  "app": "/Users/me/.local/share/dogr-backend/Dogr Backend.app"
+}
+```
+
+- `asking` lists one entry per folder (`desktop`, `documents`, `downloads`, `network_volumes`, `removable_volumes`), oldest first, until the person answers. `since_ms` is the Unix time the question appeared, so a client can tell a new question from one it has already shown.
+- `full_disk_access` is `true` when core can open a file that only Full Disk Access allows, `false` when macOS refuses and `null` when that cannot be told (before the first check, for example). With it `true`, `asking` is always empty.
+- `app` is the path to add under Full Disk Access.
+- The field is absent off macOS and when the core does not run from the app (a plain binary, a test), because macOS keeps its answers per app and there is nothing to say then.
+
+`dgrn server status` prints the same thing in words while a question is waiting.
+
+How it knows: core reads macOS's own record of the questions (`log stream` on the privacy service `tccd`, which needs no privilege) and checks every few seconds whether it can open a file that only Full Disk Access allows, which asks nothing. It never answers a question and cannot show one. The record's format is not an Apple interface: if it changes, or `log` is unavailable, no questions are reported and everything else works as before.
+
+Only questions macOS asks for Dogr Backend itself (the identifier `dev.dogr.backend`) are reported. A question is asked for the holder that keeps the terminal, not for the program that touched the folder, which is why every program of a terminal shares the answer.
+
 ## Updates and signing
 
 ```sh

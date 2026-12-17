@@ -13,8 +13,12 @@ use std::process::{Child, Command};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// This build's version: what scripts/manifest writes, what dgrn says it is.
 const THIS: &str = env!("CARGO_PKG_VERSION");
-/// A release newer than this build (it is this build inside, dressed up).
-const NEWER: &str = "9.9.9";
+/// A release newer than this build (it is this build inside, dressed up). It carries a build number far above
+/// any real one: `older()` in `cli/update.rs` compares the build number (`-d<n>`) before the release number,
+/// so without one it would count as build 0 and be older than a released `0.1.23-d2`.
+const NEWER: &str = "9.9.9-d9999";
+/// A release number above `NEWER` that no release list has (for the "unavailable" answer); same build number.
+const MISSING: &str = "9.9.10-d9999";
 
 #[cfg(target_os = "macos")]
 fn live_executable(pid: i64) -> PathBuf {
@@ -707,7 +711,7 @@ fn dgrn_update_to_a_version_takes_at_least_that_one() {
     // Already that or newer: nothing changes, nothing is downloaded.
     let same = s.json(&["update", "--version", "0.0.1"]);
     assert_eq!((same["updated"].as_bool(), same["release"].as_str()), (Some(false), Some("0.0.1")), "{same}");
-    let (_, e) = s.err(&["--json", "update", "--version", "9.9.10"]);
+    let (_, e) = s.err(&["--json", "update", "--version", MISSING]);
     assert_eq!(e["error"]["kind"], "unavailable", "no such release: {e}");
     let (_, e) = s.err(&["--json", "update", "--version", "../x"]);
     assert_eq!(e["error"]["kind"], "usage", "{e}");

@@ -25,9 +25,9 @@ Based on herdr-core 0.1.23. The tables list what `dgrn` changes; everything else
 
 ### Planned
 
-| Direction | herdr-core | dgrn (design only, not built) | Advantage |
+| Direction | herdr-core | dgrn | Advantage |
 | --- | --- | --- | --- |
-| **Size ownership** | Focusing a pane, clicking in it or dragging its scrollbar takes the terminal's size from the other viewers, which then reflow | `terminal.claim_size`: a viewer takes the size on typing or an explicit "take control"; focus, click and scroll leave it alone and still send `DEC 1004` focus reports | Looking at a terminal from a second window or a phone no longer reflows it for everyone else |
+| **Size ownership** | Focusing a pane, clicking in it or dragging its scrollbar takes the terminal's size from the other viewers, which then reflow | Design only, not built. `terminal.claim_size`: a viewer takes the size on typing or an explicit "take control"; focus, click and scroll leave it alone and still send `DEC 1004` focus reports | Looking at a terminal from a second window or a phone no longer reflows it for everyone else |
 
 The design, with the on-disk format and the rollout plan, is in [docs/dogr-backend](docs/dogr-backend/README.md).
 

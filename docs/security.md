@@ -81,6 +81,19 @@ Every terminal also keeps the text it printed in `history/<terminal>/`, so `dgrn
 Core and holder logs also live there. Treat the whole directory as private: terminal output and saved screens may contain secrets.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.
 
+## macOS asks about folders
+
+The first time a program in a terminal reads Desktop, Documents, Downloads, a network volume or a removable volume, macOS asks whether "Dogr Backend" may. Core and its holders, which keep the terminals, answer to macOS for those programs, so the question names Dogr Backend, not the program.
+These are five separate questions, each asked once: an answer covers every folder of that kind. Choosing "Don't Allow" makes the program's file calls fail with "Operation not permitted"; change it in System Settings, Privacy & Security, Files and Folders.
+
+Full Disk Access is a single switch that covers all five and ends the questions:
+
+1. Open System Settings, Privacy & Security, Full Disk Access.
+2. Press `+` and choose `~/.local/share/dogr-backend/Dogr Backend.app` (a link to the installed app; `dgrn` and `dogr-backend` in `~/.local/bin` are links into it too).
+3. Turn the switch on.
+
+macOS offers no way for a program to ask for Full Disk Access with a dialog of its own, so this step is always done by hand. Release builds are signed with a fixed identity, so the answers survive updates. A development build signed ad-hoc is a new program to macOS after every rebuild and is asked again; `AGENTS.md` says how to sign development builds with one local certificate.
+
 ## Updates and signing
 
 ```sh

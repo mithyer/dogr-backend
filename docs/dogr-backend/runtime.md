@@ -25,7 +25,7 @@
 - **Remote routing**: Add `terminal.history.metrics`, `terminal.history.fetch`, `terminal.history.copy`, `terminal.history.search`, and `terminal.claim_size` to `ON_A_TERMINAL` in `crates/dogr-backend/src/remote/route.rs`.
 - **Remote cancellation already works for plain calls**: a remote-routed call selects on `request_cancelled()` (`remote.rs:175`, `remote/route.rs:394`), and dropping it drops the `Asked` guard, which sends `$/cancelRequest` to the other machine. Making the history methods `Cooperative` is therefore enough for typing in a remote terminal's Find panel to stop the disk scan on the remote host; Phase 3 adds a test for it instead of new forwarding code.
 - **Per-target capability negotiation**:
-  - Advertise new capabilities in `FEATURES` (`crates/dogr-backend/src/api.rs`), e.g., `"paged_history"`, `"disk_search"`, `"explicit_size_claim"`.
+  - Advertise new capabilities in `FEATURES` (`crates/dogr-backend/src/api/features.rs`), e.g., `"paged_history"`, `"disk_search"`, `"explicit_size_claim"`.
   - Keep `terminal.attach` 100% backwards-compatible by default for CLI `dgrn attach` and existing agents; enable non-preemptive / zero-scrollback attach behavior via opt-in `AttachParams` flags.
   - For remote terminals (`box/t7`), negotiate capabilities against the **target machine's** `hello.features` (just as `remote/viewers.rs` negotiates `size_control`), falling back gracefully to legacy local scrollback when connected to an older `dogr-backend` that lacks them. Upstream `herdr-core` is a separate product (goal 7 in [README](README.md)): over SSH a `dgrn` core dials only `dogr-backend` (`machines.rs`), so this fallback is tested against older `dogr-backend` builds, not against upstream.
 

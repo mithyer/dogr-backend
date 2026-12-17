@@ -221,6 +221,19 @@ pub fn start_folder_access() {
     macos_access::start();
 }
 
+/// Whether this core reports the questions macOS asks about protected folders (`hello.features` says `folder_access`).
+/// Only a core that runs from the Dogr Backend app on a Mac does.
+pub fn reports_folder_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_access::watching()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// The questions macOS has asked about protected folders and whether Full Disk Access is on. Null off macOS and when
 /// this core does not run from the Dogr Backend app (nothing is watching then).
 pub fn folder_access() -> Option<crate::api::FolderAccess> {

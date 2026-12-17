@@ -237,6 +237,12 @@ pub fn current() -> Option<FolderAccess> {
     Some(lock(&STATE).view(APP.get()?))
 }
 
+/// Whether `start` found the app, which is when `server.status` carries `folder_access`. `hello` announces it, so a client
+/// reads the feature once instead of asking every core what it reports.
+pub fn watching() -> bool {
+    APP.get().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

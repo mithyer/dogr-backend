@@ -110,6 +110,7 @@ A question is easy to miss: it appears over whatever else is open and waits unti
 - `full_disk_access` is `true` when core can open a file that only Full Disk Access allows, `false` when macOS refuses and `null` when that cannot be told (before the first check, for example). With it `true`, `asking` is always empty.
 - `app` is the path to add under Full Disk Access.
 - The field is absent off macOS and when the core does not run from the app (a plain binary, a test), because macOS keeps its answers per app and there is nothing to say then.
+- A core that reports it also lists `folder_access` in `hello.features`, so a client reads that once instead of asking every core for its status. A core without the feature has no such field, and a client must not treat "no field" as "no question" on a core that does not announce it.
 
 `dgrn server status` prints the same thing in words while a question is waiting.
 

@@ -14,31 +14,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const GENERATION: u32 = 1;
-pub const FEATURES: &[&str] = &[
-    "framed",
-    "attach",
-    "events",
-    "status",
-    "shell",
-    "resize_notifications",
-    "automatic_input",
-    "size_control",
-    "restart_environment",
-    "put_chunks",
-    // A client can page history: `terminal.history.fetch`, `.metrics` and the `history` event, which it needs together.
-    "paged_history",
-    // A client can search a terminal's whole history in windows of lines: `terminal.history.search`.
-    "disk_search",
-    // `terminal.history.fetch` takes `max_bytes` (a page is cut to a cost) and `plain` (text only, no styles or links).
-    "history_fetch_options",
-    crate::network::FEATURE,
-];
 
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod features;
+pub use features::FEATURES;
 mod history;
 mod history_types;
 mod history_wire;
@@ -273,7 +256,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         core: core.info.clone(),
         framed: p.framed,
         methods: METHOD_NAMES.iter().map(|m| m.to_string()).collect(),
-        features: FEATURES.iter().map(|m| m.to_string()).collect(),
+        features: features::announced(crate::platform::reports_folder_access()),
         login_session: core.login_session,
         keeps_running_after_logout,
         logout_linger_user,

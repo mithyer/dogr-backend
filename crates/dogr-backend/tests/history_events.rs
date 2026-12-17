@@ -65,7 +65,7 @@ fn a_history_subscriber_hears_the_lines_move_a_few_times_a_second_and_nobody_els
     assert!(heard > 0 && history == 0, "{heard} events, {history} of them about history");
 }
 
-// TEST target for api.rs[FEATURES]
+// TEST target for api/features.rs[FEATURES]
 #[test]
 fn the_core_says_it_pages_history() {
     let s = small_memory();
@@ -74,4 +74,6 @@ fn the_core_says_it_pages_history() {
     let features = hello["result"]["features"].as_array().unwrap();
     assert!(features.contains(&json!("paged_history")), "{hello}");
     assert!(features.contains(&json!("history_fetch_options")), "max_bytes and plain on a fetch: {hello}");
+    // A test core is a plain binary, not the Dogr Backend app: it watches no macOS question, so it must not say it does.
+    assert!(!features.contains(&json!("folder_access")), "a plain binary reports no folder question: {hello}");
 }

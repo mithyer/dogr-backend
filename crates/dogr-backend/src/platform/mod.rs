@@ -182,6 +182,8 @@ pub(crate) fn core_environment(cmd: &mut std::process::Command, state: &std::pat
 }
 
 #[cfg(target_os = "macos")]
+mod macos_access;
+#[cfg(target_os = "macos")]
 mod macos_appkit;
 #[cfg(target_os = "macos")]
 mod macos_bundle;
@@ -211,6 +213,25 @@ pub fn logout_linger() -> (Option<bool>, Option<String>) {
 pub fn start_logout_linger() {
     #[cfg(target_os = "linux")]
     systemd::start_logout_linger();
+}
+
+/// Start watching the questions macOS asks about protected folders, away from request handling.
+pub fn start_folder_access() {
+    #[cfg(target_os = "macos")]
+    macos_access::start();
+}
+
+/// The questions macOS has asked about protected folders and whether Full Disk Access is on. Null off macOS and when
+/// this core does not run from the Dogr Backend app (nothing is watching then).
+pub fn folder_access() -> Option<crate::api::FolderAccess> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_access::current()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 /// Whether foreground observations can distinguish a shell from its jobs.

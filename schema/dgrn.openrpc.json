@@ -325,6 +325,54 @@
         ],
         "type": "object"
       },
+      "FolderAccess": {
+        "description": "What macOS lets Dogr Backend reach in protected folders. Only a core that runs from the macOS app bundle reports it.",
+        "properties": {
+          "app": {
+            "description": "The app to add under System Settings, Privacy & Security, Full Disk Access.",
+            "type": "string"
+          },
+          "asking": {
+            "description": "Questions on screen right now, oldest first. Each is asked once; its answer covers every program that Dogr Backend\nruns. Empty when nothing is waiting for an answer.",
+            "items": {
+              "$ref": "#/components/schemas/FolderQuestion"
+            },
+            "type": "array"
+          },
+          "full_disk_access": {
+            "description": "True: Full Disk Access is on, so macOS asks no more folder questions. Null: not known.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asking",
+          "app"
+        ],
+        "type": "object"
+      },
+      "FolderQuestion": {
+        "description": "One question macOS has put on screen about a protected folder and nobody has answered yet.",
+        "properties": {
+          "folder": {
+            "description": "Which folder: `desktop`, `documents`, `downloads`, `network_volumes` or `removable_volumes`.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "When the question appeared, in Unix milliseconds. A client can tell a new question from one it already showed.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folder",
+          "since_ms"
+        ],
+        "type": "object"
+      },
       "Foreground": {
         "properties": {
           "argv": {
@@ -2240,6 +2288,17 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "folder_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FolderAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The questions macOS asks about protected folders. Absent on other systems and when this core does not run from\nthe Dogr Backend app."
           },
           "holder": {
             "anyOf": [

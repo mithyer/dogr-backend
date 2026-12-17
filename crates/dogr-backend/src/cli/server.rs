@@ -19,6 +19,34 @@ pub(super) enum ServerCmd {
     },
 }
 
+/// The lines `dgrn server status` adds while macOS has a question about a protected folder waiting, from the status
+/// result's `folder_access`. None when nothing waits (or the core is not on macOS).
+/// TEST: cli/tests.rs[status_names_the_folders_macos_is_asking_about]
+pub(super) fn access_note(status: &Value) -> Option<String> {
+    let access = status.get("folder_access")?;
+    let folders: Vec<&str> = access["asking"]
+        .as_array()?
+        .iter()
+        .map(|q| match q["folder"].as_str().unwrap_or("") {
+            "desktop" => "Desktop",
+            "documents" => "Documents",
+            "downloads" => "Downloads",
+            "network_volumes" => "network volumes",
+            "removable_volumes" => "removable volumes",
+            other => other,
+        })
+        .collect();
+    if folders.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "macOS is asking whether Dogr Backend may use: {}.\nTo stop these questions, add {} under System Settings, \
+         Privacy & Security, Full Disk Access.",
+        folders.join(", "),
+        access["app"].as_str().unwrap_or("Dogr Backend.app"),
+    ))
+}
+
 pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {
     if fresh && std::env::var_os("DGRN_TERMINAL_ID").is_some() {
         eprintln!(

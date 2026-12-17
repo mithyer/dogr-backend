@@ -213,6 +213,27 @@ pub struct HolderInfo {
     pub terminals: usize,
 }
 
+/// One question macOS has put on screen about a protected folder and nobody has answered yet.
+#[derive(Serialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct FolderQuestion {
+    /// Which folder: `desktop`, `documents`, `downloads`, `network_volumes` or `removable_volumes`.
+    pub folder: String,
+    /// When the question appeared, in Unix milliseconds. A client can tell a new question from one it already showed.
+    pub since_ms: u64,
+}
+
+/// What macOS lets Dogr Backend reach in protected folders. Only a core that runs from the macOS app bundle reports it.
+#[derive(Serialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct FolderAccess {
+    /// True: Full Disk Access is on, so macOS asks no more folder questions. Null: not known.
+    pub full_disk_access: Option<bool>,
+    /// Questions on screen right now, oldest first. Each is asked once; its answer covers every program that Dogr Backend
+    /// runs. Empty when nothing is waiting for an answer.
+    pub asking: Vec<FolderQuestion>,
+    /// The app to add under System Settings, Privacy & Security, Full Disk Access.
+    pub app: String,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct StatusResult {
     pub core: CoreInfo,
@@ -234,6 +255,10 @@ pub struct StatusResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    /// The questions macOS asks about protected folders. Absent on other systems and when this core does not run from
+    /// the Dogr Backend app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_access: Option<FolderAccess>,
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -362,9 +362,35 @@ pub fn source_is_bundle(path: &Path) -> bool {
     bundle(path).is_some()
 }
 
+/// The app a person adds under Full Disk Access: the link `Dogr Backend.app` beside `current` when it exists, because it
+/// survives updates, else the bundle `exe` runs from. None when `exe` is not inside a core bundle.
+/// TEST: macos_bundle.rs[the_app_to_grant_is_the_link_that_survives_updates]
+pub fn stable_app(exe: &Path) -> Option<PathBuf> {
+    let root = bundle(exe)?;
+    let link = base_directory(root).join("Dogr Backend.app");
+    Some(if link.exists() { link } else { root.to_path_buf() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_to_grant_is_the_link_that_survives_updates() {
+        let base = std::env::temp_dir().join(format!("dgrn-stable-{}", super::super::random_hex()));
+        let active = base.join("active/Dogr Backend.app");
+        std::fs::create_dir_all(active.join("Contents/MacOS")).unwrap();
+        let exe = active.join(EXECUTABLE);
+        // No link yet: the bundle itself.
+        assert_eq!(stable_app(&exe), Some(active.clone()));
+        // The installer's link to `current` is what a person should add.
+        std::os::unix::fs::symlink(&active, base.join("Dogr Backend.app")).unwrap();
+        assert_eq!(stable_app(&exe), Some(base.join("Dogr Backend.app")));
+        // A plain binary is not an app at all.
+        assert_eq!(stable_app(&base.join("dogr-backend")), None);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn the_legacy_notice_reaches_stderr_once_even_before_the_core_has_started() {
         let root = std::env::temp_dir().join(format!("dgrn-notice-{}", super::super::random_hex()));

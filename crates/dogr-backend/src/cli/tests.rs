@@ -129,6 +129,20 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
 }
 
 #[test]
+fn status_names_the_folders_macos_is_asking_about() {
+    let asking = |folders: &[&str]| {
+        let questions: Vec<Value> = folders.iter().map(|f| json!({"folder": f, "since_ms": 1})).collect();
+        json!({"folder_access": {"full_disk_access": false, "asking": questions, "app": "/h/Dogr Backend.app"}})
+    };
+    let note = access_note(&asking(&["documents", "removable_volumes"])).unwrap();
+    assert!(note.contains("may use: Documents, removable volumes."), "{note}");
+    assert!(note.contains("add /h/Dogr Backend.app under System Settings"), "{note}");
+    // Nothing waiting, or a core that has nothing to report: no extra lines.
+    assert_eq!(access_note(&asking(&[])), None);
+    assert_eq!(access_note(&json!({"pid": 1})), None);
+}
+
+#[test]
 fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
     for foreground in [json!({"cwd": "/current/work"}), json!({"cwd": null}), Value::Null] {
         let t = json!({"address": "t1", "argv": ["bash"], "cwd": "/launch/start", "foreground": foreground});

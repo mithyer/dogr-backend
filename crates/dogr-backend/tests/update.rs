@@ -22,8 +22,10 @@ fn an_up_to_date_binary_restarts_only_an_older_running_core() {
     assert_eq!(s.json(&args)["updated"], false);
     assert!(!s.connect_ok(), "checking an absent core must not start one");
     std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
+    // The core that is "newer" needs a build number far above any real one: `older()` in `cli/update.rs` compares
+    // the build number (`-d<n>`) first, so a plain `999.0.0` counts as build 0 and is older than `0.1.23-d2`.
     for (running, latest) in
-        [(version, false), ("999.0.0", false), ("unknown", false), ("0.0.0", false), ("0.0.0", true)]
+        [(version, false), ("999.0.0-d9999", false), ("unknown", false), ("0.0.0", false), ("0.0.0", true)]
     {
         let listener = UnixListener::bind(s.socket()).unwrap();
         let socket = s.socket();

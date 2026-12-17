@@ -19,8 +19,11 @@ for arg in "$@"; do
   [ "$prev" = -o ] && out=$arg
   prev=$arg
 done
+# The core binary's name differs with cargo's layout: `deps/dogr_backend-<hash>` (and `dogr-backend` for the copy) in
+# the older one, `build/dogr-backend/<hash>/out/dogr_backend`, no hash on the name, in the newer one (Rust 1.100). The
+# name is not enough to tell a build script of the package apart, but those are called `build_script_build`.
 case ${out##*/} in
-  dogr_backend-* | dogr-backend) ;;
+  dogr_backend | dogr_backend-* | dogr-backend) ;;
   *) exit 0 ;;
 esac
 security unlock-keychain -p "" "$DGRN_DEV_KEYCHAIN"

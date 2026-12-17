@@ -123,6 +123,18 @@ fn the_dev_linker_signs_only_the_core_binary_and_only_when_asked() {
     assert!(line.contains("--sign dgrn-dev") && line.contains("--identifier dev.dogr.backend"), "{line}");
     assert!(line.contains(&format!("--keychain {}", keychain.display())), "{line}");
     assert!(line.ends_with("deps/dogr_backend-1a2b"), "{line}");
+
+    // The layout of the newer cargo (Rust 1.100): the core binary links to `build/<package>/<hash>/out/dogr_backend`,
+    // with no hash on the name. This was skipped once, so a build was signed ad-hoc while the setup looked done.
+    let calls = link("build/dogr-backend/1a2b/out/dogr_backend", Some(&keychain));
+    assert_eq!(signed(&calls), 2, "{calls}");
+    assert!(
+        calls.lines().filter(|l| l.starts_with("codesign ")).last().unwrap().ends_with("out/dogr_backend"),
+        "{calls}"
+    );
+    // A build script of the same package is still only linked.
+    let calls = link("build/dogr-backend/1a2b/out/build_script_build", Some(&keychain));
+    assert_eq!(signed(&calls), 2, "{calls}");
 }
 
 #[test]

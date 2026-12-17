@@ -1,6 +1,28 @@
 {
   "components": {
     "schemas": {
+      "Anchor": {
+        "description": "A row's place: its line, and which row of the line it is at the viewer's width. Also the anchor of the API.",
+        "properties": {
+          "seq": {
+            "description": "The line: a number that is never used again while the terminal lives.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sub_wrap": {
+            "default": 0,
+            "description": "Which row of the line, from 0, at the width asked for. Past the line's last row it means the last row.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq"
+        ],
+        "type": "object"
+      },
       "AttachResult": {
         "properties": {
           "automatic_input": {
@@ -17,6 +39,10 @@
             "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the observer must track size changes separately.",
             "type": "boolean"
           },
+          "size_control": {
+            "description": "The entire attach path supports ordered SIZE_CONTROL (kind 7).",
+            "type": "boolean"
+          },
           "terminal": {
             "$ref": "#/components/schemas/Terminal"
           }
@@ -25,7 +51,8 @@
           "channel",
           "terminal",
           "resize_notifications",
-          "automatic_input"
+          "automatic_input",
+          "size_control"
         ],
         "type": "object"
       },
@@ -50,6 +77,28 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "Cursor": {
+        "description": "A place in the lines: matches that start before this byte of this line, or in an older line.",
+        "properties": {
+          "byte_offset": {
+            "description": "A byte of the line's text. Matches that start at or after it are not wanted; 0 wants none of the line.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "The line.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "byte_offset"
         ],
         "type": "object"
       },
@@ -285,7 +334,7 @@
             "type": "array"
           },
           "cwd": {
-            "description": "Its working directory now (resolved by the OS).",
+            "description": "Its working directory (from the OS, or a terminal report if access is denied).",
             "type": "string"
           },
           "name": {
@@ -367,6 +416,549 @@
           "framed",
           "methods",
           "features"
+        ],
+        "type": "object"
+      },
+      "HistoryAround": {
+        "description": "Rows centered on a row: set exactly one of `anchor` and `visual_row`.",
+        "properties": {
+          "anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The row to center on, by its place in a line."
+          },
+          "visual_row": {
+            "description": "The row to center on by its number from 0 at the oldest row, as a scrollbar counts (`cols` is the width the rows are counted at). The\nwidth must be counted already: while `metrics` still says `building` this is `unavailable`. A number past the\nlast row centers on the newest row.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "HistoryColor": {
+        "description": "A color as the program set it. The viewer picks the real color from its own theme.",
+        "oneOf": [
+          {
+            "const": "default",
+            "description": "The viewer's default color.",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An entry of the 256 color palette.",
+            "properties": {
+              "ansi": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ansi"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "True color: red, green, blue.",
+            "properties": {
+              "rgb": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "rgb"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HistoryCopyResult": {
+        "properties": {
+          "text": {
+            "description": "The text: rows of one line joined, a newline between lines. A start after the end is swapped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "HistoryFetchResult": {
+        "properties": {
+          "clamped": {
+            "description": "The anchor asked for was older than what is kept: the page is what is left, from the oldest row.",
+            "type": "boolean"
+          },
+          "first_visual_row": {
+            "description": "The number of the page's first row, from 0 at the oldest row (the scrollbar's coordinate; `metrics` counts the\nsame rows). Left out when the width is not counted yet and for an empty page: the counts are\nnever started for it, ask `metrics`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "has_more_after": {
+            "description": "There are newer rows than the page.",
+            "type": "boolean"
+          },
+          "has_more_before": {
+            "description": "There are older rows than the page.",
+            "type": "boolean"
+          },
+          "head_anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first row's anchor; left out for an empty page."
+          },
+          "links": {
+            "description": "Every link the rows use, each once.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "live_start_seq": {
+            "description": "Lines from this number on are not stored yet (on the live screen), so their rows can still change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "description": "The page, oldest row first.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryRow"
+            },
+            "type": "array"
+          },
+          "styles": {
+            "description": "Every style the rows use, each once.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryStyle"
+            },
+            "type": "array"
+          },
+          "tail_anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last row's anchor; left out for an empty page."
+          },
+          "total_visual_rows": {
+            "description": "The rows of the whole terminal at `cols`, as `metrics` gives them; left out when `first_visual_row` could not\nbe.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "styles",
+          "links",
+          "rows",
+          "has_more_before",
+          "has_more_after",
+          "live_start_seq",
+          "clamped"
+        ],
+        "type": "object"
+      },
+      "HistoryMetricsResult": {
+        "properties": {
+          "alt_screen": {
+            "description": "A full-screen program has the alternate screen up: nothing of it is stored, and no rows are counted for it.",
+            "type": "boolean"
+          },
+          "base_seq": {
+            "description": "The first line that can be read: older ones were evicted or cleared.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "live_start_seq": {
+            "description": "Lines from this number on are not stored yet (on the live screen), so their rows can still change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "progress": {
+            "description": "With `building`: the share of the count done, 0 to 1.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/HistoryState",
+            "description": "What was observed."
+          },
+          "total_visual_rows": {
+            "description": "The rows of the stored lines and the live screen at `cols`; left out unless `state` is `ok` or `gap`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "base_seq",
+          "live_start_seq",
+          "alt_screen",
+          "state"
+        ],
+        "type": "object"
+      },
+      "HistoryRow": {
+        "description": "One row at the width asked for.",
+        "properties": {
+          "cells": {
+            "description": "The columns the runs' text takes, so a viewer can check its own width against the core's. A row that ends\nits line stops at its last written cell.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runs": {
+            "description": "The text, in order.",
+            "items": {
+              "$ref": "#/components/schemas/HistoryRun"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "The line the row belongs to.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sub_wrap": {
+            "description": "Which row of the line this is, from 0.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wrapped_next": {
+            "description": "The line goes on in the next row.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "seq",
+          "sub_wrap",
+          "wrapped_next",
+          "cells",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "HistoryRun": {
+        "description": "Text that looks the same all through.",
+        "properties": {
+          "l": {
+            "description": "Its link: an index into `links`; left out when there is none.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "s": {
+            "description": "Its style: an index into `styles`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The text. A wide character is one character here and takes two columns.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "s"
+        ],
+        "type": "object"
+      },
+      "HistorySearchResult": {
+        "properties": {
+          "done": {
+            "description": "The search reached the oldest line and there is no match more than `limit`. Not `done` with fewer than\n`limit` items: the call stopped at the end of its range or its text limit, ask again from `next_before`.",
+            "type": "boolean"
+          },
+          "found": {
+            "description": "With `limit: 0`: the matches the call's range held.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "The matches, newest first; in a line, the one nearer its end first. At most `limit`.",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": "array"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the search goes on: send it as `before`. Left out when `done`."
+          },
+          "scanned_lines": {
+            "description": "How many lines the call moved through, counted the way `scan_lines` is. A call that stopped short of its\n`scan_lines` (it read as much text as it may, or it found a full page) is continued with what is left.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "scanned_lines",
+          "done"
+        ],
+        "type": "object"
+      },
+      "HistoryState": {
+        "description": "What the core saw when it was asked for the counts.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "The rows are counted.",
+            "type": "string"
+          },
+          {
+            "const": "gap",
+            "description": "The terminal is losing lines (a disk that fails or is too slow): the rows are counted, but those are only\nthe lines that were kept. It ends when writes succeed again.",
+            "type": "string"
+          },
+          {
+            "const": "disabled",
+            "description": "The terminal has no stored history (`history_disk_mb = 0`): there is nothing to count.",
+            "type": "string"
+          },
+          {
+            "const": "building",
+            "description": "The count at this width is still running (a new width, a long history, indexes that had to be read again):\nask again with the same numbers in about 250 ms and it joins the running count. `progress` says how far.",
+            "type": "string"
+          }
+        ]
+      },
+      "HistoryStyle": {
+        "description": "How a run of text looks. Runs point to these by index.",
+        "properties": {
+          "bg": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryColor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Background color; `null` for none."
+          },
+          "fg": {
+            "$ref": "#/components/schemas/HistoryColor",
+            "description": "Text color."
+          },
+          "flags": {
+            "description": "Bits: 1 bold, 2 italic, 4 faint, 8 blink, 16 inverse, 32 invisible, 64 strikethrough, 128 overline, and in\nbits 8 to 10 the underline (0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uc": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryColor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Underline color; left out when there is none."
+          }
+        },
+        "required": [
+          "fg",
+          "flags"
+        ],
+        "type": "object"
+      },
+      "HistoryTarget": {
+        "description": "Which rows to fetch: set exactly one of `before`, `after`, `around` and `tail`.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows right below this anchor, oldest first."
+          },
+          "around": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryAround"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows around an anchor, which is in the page."
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rows right above this anchor, oldest first."
+          },
+          "scroll_cols": {
+            "description": "With `scroll_up`: the width the rows were counted at; default `cols`. The place found is moved to `cols` by\nits offset in its line, so a viewer whose own grid has this width lands on the same text.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scroll_up": {
+            "description": "With `tail`: end the page this many rows above the newest, counted at `scroll_cols`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tail": {
+            "description": "The newest rows.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Hit": {
+        "description": "One match, with what a viewer needs to show it and to jump to it.",
+        "properties": {
+          "byte_end": {
+            "description": "Where the match ends in the line's text, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "byte_start": {
+            "description": "Where the match starts in the line's text, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview": {
+            "description": "The text around the match, ready to show: a few characters before it and after it, with `…` where the line\ngoes on.",
+            "type": "string"
+          },
+          "preview_end": {
+            "description": "Where the match ends in `preview`, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview_start": {
+            "description": "Where the match starts in `preview`, in bytes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "The line the match is in.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sub_wrap": {
+            "description": "The wrapped row of the line the match starts in, counted from 0 at the width the call asked about: the\n`sub_wrap` of the match's anchor. Only with a width, and left out when the terminal did not put every\ncharacter of the line in a cell (the row could not be told).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "visual_row": {
+            "description": "The match's row in the numbering of the scrollbar at that width. Filled in by the caller, which knows the\ncounts; the search leaves it empty.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "byte_start",
+          "byte_end",
+          "preview",
+          "preview_start",
+          "preview_end"
         ],
         "type": "object"
       },
@@ -481,7 +1073,7 @@
             "type": "array"
           },
           "terminals": {
-            "description": "This machine's terminals, then each connected machine's (`machine/t7`).",
+            "description": "The requested machine's terminals (`machine/t7`), or this machine's\nterminals followed by each connected machine's.",
             "items": {
               "$ref": "#/components/schemas/Terminal"
             },
@@ -553,7 +1145,7 @@
             "type": "string"
           },
           "session": {
-            "description": "The hc session there (null: its default).",
+            "description": "The dgrn session there (null: its default).",
             "type": [
               "string",
               "null"
@@ -565,11 +1157,11 @@
           },
           "temporary": {
             "default": false,
-            "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. hc treats it like any other.",
+            "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. dgrn treats it like any other.",
             "type": "boolean"
           },
           "version": {
-            "description": "Its hc version when last seen.",
+            "description": "Its dgrn version when last seen.",
             "type": "string"
           },
           "via": {
@@ -604,6 +1196,22 @@
       "MachineView": {
         "description": "A machine as `machine ls` and `ls` show it: its profile and its line now.",
         "properties": {
+          "admin": {
+            "description": "Whether this network member is an admin.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "description": "Member expiry (Unix seconds), for temporary network devices.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "host": {
             "description": "What that core calls itself (its hostname).",
             "type": "string"
@@ -612,11 +1220,25 @@
             "description": "The other core's permanent id.",
             "type": "string"
           },
+          "inbound": {
+            "description": "Inbound access scope, for network devices.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "keeps_running_after_logout": {
             "default": null,
             "description": "Last observed systemd logout protection; null for old or unsupported cores.",
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "Member public key (hex), for network devices.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -632,8 +1254,26 @@
             "description": "What this core calls it: `rohan` in `rohan/t7`.",
             "type": "string"
           },
+          "network": {
+            "description": "This machine is a member of your network.",
+            "type": "boolean"
+          },
+          "outbound": {
+            "description": "Outbound access scope, for network devices.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
-            "description": "The hc session there (null: its default).",
+            "description": "The dgrn session there (null: its default).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shadows_network": {
+            "description": "When this local SSH entry hides a network member with the same core id, that member's name.",
             "type": [
               "string",
               "null"
@@ -649,7 +1289,7 @@
             ]
           },
           "state": {
-            "description": "connecting, connected, needs_login or unreachable.",
+            "description": "connecting, connected, needs_login, needs_update, unreachable, blocked or inbound_only.",
             "type": "string"
           },
           "target": {
@@ -658,11 +1298,11 @@
           },
           "temporary": {
             "default": false,
-            "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. hc treats it like any other.",
+            "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. dgrn treats it like any other.",
             "type": "boolean"
           },
           "version": {
-            "description": "Its hc version when last seen.",
+            "description": "Its dgrn version when last seen.",
             "type": "string"
           },
           "via": {
@@ -684,6 +1324,474 @@
           "host",
           "version",
           "state"
+        ],
+        "type": "object"
+      },
+      "NetworkAccessResult": {
+        "properties": {
+          "admin": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "inbound": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "outbound": {
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "admin",
+          "inbound",
+          "outbound",
+          "rev"
+        ],
+        "type": "object"
+      },
+      "NetworkBlockResult": {
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "blocked"
+        ],
+        "type": "object"
+      },
+      "NetworkBlockedMember": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "NetworkInviteCancelResult": {
+        "properties": {
+          "cancelled": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "NetworkInviteListResult": {
+        "properties": {
+          "invites": {
+            "items": {
+              "$ref": "#/components/schemas/PendingInviteSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "invites"
+        ],
+        "type": "object"
+      },
+      "NetworkInviteResult": {
+        "properties": {
+          "admin": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "os_warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qr_svg": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token",
+          "admin",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "NetworkLeaveResult": {
+        "properties": {
+          "left": {
+            "type": "boolean"
+          },
+          "network_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "own_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "left"
+        ],
+        "type": "object"
+      },
+      "NetworkLoginCancelResult": {
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "NetworkLoginStartResult": {
+        "properties": {
+          "expires_in_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "user_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "user_code",
+          "expires_in_secs"
+        ],
+        "type": "object"
+      },
+      "NetworkLoginWaitResult": {
+        "properties": {
+          "cloud_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "network_id",
+          "name",
+          "cloud_url"
+        ],
+        "type": "object"
+      },
+      "NetworkMemberView": {
+        "properties": {
+          "admin": {
+            "type": "boolean"
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "core_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "inbound": {
+            "type": "string"
+          },
+          "is_self": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "outbound": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "fingerprint",
+          "name",
+          "admin",
+          "is_self",
+          "blocked",
+          "inbound",
+          "outbound"
+        ],
+        "type": "object"
+      },
+      "NetworkRelaysResult": {
+        "properties": {
+          "relays": {
+            "items": {
+              "$ref": "#/components/schemas/RelayEndpointView"
+            },
+            "type": "array"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "relays",
+          "rev"
+        ],
+        "type": "object"
+      },
+      "NetworkShadowedMember": {
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "member",
+          "machine"
+        ],
+        "type": "object"
+      },
+      "NetworkStatusResult": {
+        "properties": {
+          "admin": {
+            "default": false,
+            "type": "boolean"
+          },
+          "blocked": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkBlockedMember"
+            },
+            "type": "array"
+          },
+          "cloud_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "equivocated": {
+            "default": false,
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "joined": {
+            "type": "boolean"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkMemberView"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "own_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "own_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relay_state": {
+            "description": "Hosted relay ticket state: ok, cut, expired, or unreachable.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relays": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "shadowed": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkShadowedMember"
+            },
+            "type": "array"
+          },
+          "sync_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sync_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ticket_exp": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "joined"
+        ],
+        "type": "object"
+      },
+      "PendingInviteSummary": {
+        "properties": {
+          "admin": {
+            "type": "boolean"
+          },
+          "expires_at_policy": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "inbound": {
+            "type": "string"
+          },
+          "invite_expires_at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "joined": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outbound": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "admin",
+          "inbound",
+          "outbound",
+          "invite_expires_at"
         ],
         "type": "object"
       },
@@ -745,7 +1853,7 @@
             "type": "string"
           },
           "why": {
-            "description": "Why only the screen: \"working\", \"blocked\" or \"error\" (a full-screen app\nis not scrolled in these states).",
+            "description": "Why it is incomplete. Only the screen: \"working\", \"blocked\" or \"error\"\n(a full-screen app is not scrolled in these states). Stitched: \"gap\" (it\nscrolled past blank rows taller than the screen, like a picture; text on\nboth sides is there, rows in between may be missing) or \"unaligned\" (it\nlost its place; what it read before that is there).",
             "type": [
               "string",
               "null"
@@ -756,6 +1864,32 @@
           "text",
           "complete",
           "how"
+        ],
+        "type": "object"
+      },
+      "RelayEndpointView": {
+        "properties": {
+          "ca_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qad_port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
         ],
         "type": "object"
       },
@@ -1126,7 +2260,7 @@
             "type": "array"
           },
           "installed_by": {
-            "description": "The package manager this hc came from (homebrew, nix, mise, or\nsystem package manager): it updates hc, `hc update` won't.\nNull for a replaceable plain install.",
+            "description": "The package manager this dgrn came from (homebrew, nix, mise, or\nsystem package manager): it updates dgrn, `dgrn update` won't.\nNull for a replaceable plain install.",
             "type": [
               "string",
               "null"
@@ -1555,12 +2689,12 @@
     }
   },
   "info": {
-    "description": "Terminal runtime for coding agents. JSON-RPC 2.0, one message per line on the hc socket (or framed after `hello`). Protocol generation 1. Errors carry a stable `data.kind`.",
+    "description": "Terminal runtime for coding agents. JSON-RPC 2.0, one message per line on the dgrn socket (or framed after `hello`). Protocol generation 1. Errors carry a stable `data.kind`.",
     "license": {
       "name": "Apache-2.0"
     },
-    "title": "herdr-core",
-    "version": "0.1.23"
+    "title": "dogr-backend",
+    "version": "0.1.23-d2"
   },
   "methods": [
     {
@@ -1572,6 +2706,13 @@
             "kind": "unsupported_generation"
           },
           "message": "unsupported_generation"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "hello",
@@ -1714,6 +2855,457 @@
       }
     },
     {
+      "description": "This core's network membership, relays, sync state, members, and local blocks.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "network.status",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkStatusResult"
+        }
+      }
+    },
+    {
+      "description": "Forget this core's local network credentials and disconnect network peers. Local terminals keep running.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "network.leave",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkLeaveResult"
+        }
+      }
+    },
+    {
+      "description": "Start a hosted login and return the browser approval URL and code. Local only.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "cancelled"
+          },
+          "message": "cancelled"
+        }
+      ],
+      "name": "network.login.start",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "cloud_url",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkLoginStartResult"
+        }
+      }
+    },
+    {
+      "description": "Wait for hosted login approval and enroll this device. Local only.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "cancelled"
+          },
+          "message": "cancelled"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "network.login.wait",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkLoginWaitResult"
+        }
+      }
+    },
+    {
+      "description": "Cancel this core's pending hosted login. Local only.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "network.login.cancel",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkLoginCancelResult"
+        }
+      }
+    },
+    {
+      "description": "Create a 10-minute single-use invitation for another device to join this network.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "network.invite.create",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "admin",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "hidden",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "inbound",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "outbound",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "ttl",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkInviteResult"
+        }
+      }
+    },
+    {
+      "description": "List active pending invitations held by this admin core.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "network.invite.list",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkInviteListResult"
+        }
+      }
+    },
+    {
+      "description": "Cancel one pending invitation by id prefix, or all pending invitations.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "network.invite.cancel",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Pending invite id or prefix; omit to cancel all pending invites.",
+          "name": "id",
+          "required": false,
+          "schema": {
+            "description": "Pending invite id or prefix; omit to cancel all pending invites.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkInviteCancelResult"
+        }
+      }
+    },
+    {
+      "description": "Update the self-hosted relay endpoint for this network.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "network.relays",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Optional one-time claim token when migrating to a newly provisioned self-hosted relay.",
+          "name": "claim_token",
+          "required": false,
+          "schema": {
+            "description": "Optional one-time claim token when migrating to a newly provisioned self-hosted relay.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "New self-hosted relay endpoint list.",
+          "name": "relays",
+          "required": true,
+          "schema": {
+            "description": "New self-hosted relay endpoint list.",
+            "items": {
+              "$ref": "#/components/schemas/RelayEndpointView"
+            },
+            "type": "array"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkRelaysResult"
+        }
+      }
+    },
+    {
       "description": "Start a program in a new terminal; or, when argv[0] names a template, start its command and send its body plus the rest of argv as the first message once the agent is ready. Returns once it runs (and the first message is sent or not).",
       "errors": [
         {
@@ -1771,6 +3363,13 @@
             "kind": "config"
           },
           "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.run",
@@ -1790,11 +3389,11 @@
           }
         },
         {
-          "description": "Who is calling (`HC_TERMINAL_ID` inside a terminal).",
+          "description": "Who is calling (`DGRN_TERMINAL_ID` inside a terminal).",
           "name": "caller",
           "required": false,
           "schema": {
-            "description": "Who is calling (`HC_TERMINAL_ID` inside a terminal).",
+            "description": "Who is calling (`DGRN_TERMINAL_ID` inside a terminal).",
             "type": [
               "string",
               "null"
@@ -1802,11 +3401,11 @@
           }
         },
         {
-          "description": "Working directory (default: where hc runs; through the API, the core's;\nwith --on, that machine's home).",
+          "description": "Working directory (default: where dgrn runs; through the API, the core's;\nwith --on, that machine's home).",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Working directory (default: where hc runs; through the API, the core's;\nwith --on, that machine's home).",
+            "description": "Working directory (default: where dgrn runs; through the API, the core's;\nwith --on, that machine's home).",
             "type": [
               "string",
               "null"
@@ -1920,11 +3519,11 @@
           }
         },
         {
-          "description": "Run it on another machine (see `hc machine ls`); its address is `machine/t7`.",
+          "description": "Run it on another machine (see `dgrn machine ls`); its address is `machine/t7`.",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "Run it on another machine (see `hc machine ls`); its address is `machine/t7`.",
+            "description": "Run it on another machine (see `dgrn machine ls`); its address is `machine/t7`.",
             "type": [
               "string",
               "null"
@@ -1964,7 +3563,7 @@
           }
         },
         {
-          "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally.",
+          "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Viewer claims set later sizes.",
           "name": "size",
           "required": false,
           "schema": {
@@ -1976,7 +3575,7 @@
                 "type": "null"
               }
             ],
-            "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally."
+            "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Viewer claims set later sizes."
           }
         },
         {
@@ -2024,8 +3623,44 @@
       }
     },
     {
-      "description": "Live terminals (all with `all`), optionally filtered by labels.",
-      "errors": [],
+      "description": "Live terminals (all with `all`), optionally filtered by labels or scoped to one machine.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
       "name": "terminal.list",
       "paramStructure": "by-name",
       "params": [
@@ -2050,6 +3685,18 @@
             "default": {},
             "description": "Only terminals carrying all of these labels (repeatable).",
             "type": "object"
+          }
+        },
+        {
+          "description": "List terminals on another machine (see `dgrn machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "List terminals on another machine (see `dgrn machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],
@@ -2076,6 +3723,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.get",
@@ -2133,6 +3787,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.kill",
@@ -2197,6 +3858,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.rm",
@@ -2254,6 +3922,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.keep",
@@ -2315,6 +3990,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.label",
@@ -2365,6 +4047,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.read",
@@ -2410,6 +4099,468 @@
       }
     },
     {
+      "description": "How many rows a terminal takes at the caller's width (its stored lines and live screen), for a scrollbar. A width not counted yet answers `building` with `progress`: ask again in about 250 ms. Also the bounds: `base_seq`, `live_start_seq`.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.metrics",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The viewer's width in columns, at least 1.",
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The viewer's width in columns, at least 1.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The viewer's height. The count does not depend on it; a viewer sends the same two numbers it sends `fetch`.",
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "description": "The viewer's height. The count does not depend on it; a viewer sends the same two numbers it sends `fetch`.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistoryMetricsResult"
+        }
+      }
+    },
+    {
+      "description": "A page of a terminal's rows at the caller's width, from its stored lines and its live screen: the newest (`tail`), or those before, after or around an anchor. Rows come as runs of text over tables of styles and links. An anchor older than what is kept gives the oldest rows and `clamped`.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.fetch",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The viewer's width in columns, at least 1. Rows are laid out for it.",
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The viewer's width in columns, at least 1. Rows are laid out for it.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The most rows to return, at most 512. Default `rows`.",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "The most rows to return, at most 512. Default `rows`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The most the page may cost a viewer that keeps it, at least 1, counted as `docs/dogr-backend/api.md` 4.3 says\n(64 bytes a row, 48 a run, the text, and a link's text each time a run uses it). A page over it is cut at the\nend away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the\nnext call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.\nA core older than the feature `history_fetch_options` ignores it.",
+          "name": "max_bytes",
+          "required": false,
+          "schema": {
+            "description": "The most the page may cost a viewer that keeps it, at least 1, counted as `docs/dogr-backend/api.md` 4.3 says\n(64 bytes a row, 48 a run, the text, and a link's text each time a run uses it). A page over it is cut at the\nend away from the place asked for, and `has_more_before` or `has_more_after` says rows were left out, so the\nnext call starts from `head_anchor` or `tail_anchor`. One row always stays. Default: no limit but `limit`.\nA core older than the feature `history_fetch_options` ignores it.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only the text: no styles and no links. Every row is one run of style 0 (the default style, the only entry of\n`styles`; an empty row has no run), and `links` is empty. For a search preview or a copy, which need no colors; it also costs far less\nwhere the page is many-colored. Default `false`. A core older than `history_fetch_options` ignores it.",
+          "name": "plain",
+          "required": false,
+          "schema": {
+            "description": "Only the text: no styles and no links. Every row is one run of style 0 (the default style, the only entry of\n`styles`; an empty row has no run), and `links` is empty. For a search preview or a copy, which need no colors; it also costs far less\nwhere the page is many-colored. Default `false`. A core older than `history_fetch_options` ignores it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The viewer's height; the page has this many rows unless `limit` says otherwise.",
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "description": "The viewer's height; the page has this many rows unless `limit` says otherwise.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "Which rows.",
+          "name": "target",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/HistoryTarget",
+            "description": "Which rows."
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistoryFetchResult"
+        }
+      }
+    },
+    {
+      "description": "The text between two cells of a terminal's history at the caller's width: rows of one line joined, a newline between lines. Reads across the stored lines and the live screen.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.copy",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The width the selection was made at, at least 1.",
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The width the selection was made at, at least 1.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The row the selection ends on.",
+          "name": "end_anchor",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Anchor",
+            "description": "The row the selection ends on."
+          }
+        },
+        {
+          "description": "The last column of the selection, in that row: its cell is part of the selection.",
+          "name": "end_col",
+          "required": true,
+          "schema": {
+            "description": "The last column of the selection, in that row: its cell is part of the selection.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The row the selection starts on.",
+          "name": "start_anchor",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Anchor",
+            "description": "The row the selection starts on."
+          }
+        },
+        {
+          "description": "The first column of the selection, in that row.",
+          "name": "start_col",
+          "required": true,
+          "schema": {
+            "description": "The first column of the selection, in that row.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistoryCopyResult"
+        }
+      }
+    },
+    {
+      "description": "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "cancelled"
+          },
+          "message": "cancelled"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.history.search",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Only matches before this place, which is the `next_before` of the call before. Default: from the newest line.",
+          "name": "before",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only matches before this place, which is the `next_before` of the call before. Default: from the newest line."
+          }
+        },
+        {
+          "description": "The width the viewer shows the terminal at, at least 1. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
+          "name": "cols",
+          "required": false,
+          "schema": {
+            "description": "The width the viewer shows the terminal at, at least 1. With it each match says which wrapped row of its line\nit starts in (`sub_wrap`), and, when the rows at this width are counted already, its row in the scrollbar's\nnumbering (`visual_row`). It never starts a count: an uncounted width leaves `visual_row` out.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The most matches to return, at most 1,000. Default 200. `0` returns none and only counts (`found`).",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "The most matches to return, at most 1,000. Default 200. `0` returns none and only counts (`found`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+          "name": "query",
+          "required": true,
+          "schema": {
+            "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The most lines the call may move through, at least 1: the size of a window of the search. The search of a\nwindow that found nothing more is `done: false` with a `next_before`, which starts the next window. Default:\nno range of its own, only the limit on the text one call reads.",
+          "name": "scan_lines",
+          "required": false,
+          "schema": {
+            "description": "The most lines the call may move through, at least 1: the size of a window of the search. The search of a\nwindow that found nothing more is `done: false` with a `next_before`, which starts the next window. Default:\nno range of its own, only the limit on the text one call reads.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HistorySearchResult"
+        }
+      }
+    },
+    {
       "description": "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
       "errors": [
         {
@@ -2446,18 +4597,25 @@
             "kind": "needs_framed"
           },
           "message": "needs_framed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.attach",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Who is calling (`HC_TERMINAL_ID` inside a terminal): never itself.",
+          "description": "Who is calling (`DGRN_TERMINAL_ID` inside a terminal): never itself.",
           "name": "caller",
           "required": false,
           "schema": {
             "default": null,
-            "description": "Who is calling (`HC_TERMINAL_ID` inside a terminal): never itself.",
+            "description": "Who is calling (`DGRN_TERMINAL_ID` inside a terminal): never itself.",
             "type": [
               "string",
               "null"
@@ -2524,12 +4682,12 @@
           }
         },
         {
-          "description": "Back after a dropped line: sets the size only once active again.",
+          "description": "Join passively. With no leader, take control only if the grid matches or has never been set.",
           "name": "resumed",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Back after a dropped line: sets the size only once active again.",
+            "description": "Join passively. With no leader, take control only if the grid matches or has never been set.",
             "type": "boolean"
           }
         },
@@ -2541,6 +4699,16 @@
             "maximum": 65535,
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "Understands ordered SIZE_CONTROL before paint and for live updates.",
+          "name": "size_control",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Understands ordered SIZE_CONTROL before paint and for live updates.",
+            "type": "boolean"
           }
         },
         {
@@ -2625,17 +4793,24 @@
             "kind": "cancelled"
           },
           "message": "cancelled"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.send",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Who is sending (`HC_TERMINAL_ID`, else the calling process's parent), so a\nbare wait from the same caller waits for this send's turn.",
+          "description": "Who is sending (`DGRN_TERMINAL_ID`, else the calling process's parent), so a\nbare wait from the same caller waits for this send's turn.",
           "name": "caller",
           "required": false,
           "schema": {
-            "description": "Who is sending (`HC_TERMINAL_ID`, else the calling process's parent), so a\nbare wait from the same caller waits for this send's turn.",
+            "description": "Who is sending (`DGRN_TERMINAL_ID`, else the calling process's parent), so a\nbare wait from the same caller waits for this send's turn.",
             "type": [
               "string",
               "null"
@@ -2761,6 +4936,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.wait",
@@ -2779,7 +4961,7 @@
           }
         },
         {
-          "description": "Wait on children instead: all = until none is working, any = next news or a message to you.\n\n`all`: until none of the children is working (one that hasn't reported\nyet counts as working). `any`: the parent's unseen news (a turn ended, it\nblocked, it hit an error, it exited), else the next child to stop working; for the parent\nitself, also a message typed into it while it worked (reason `message`).\nA child with a sent launch task counts as working until its turn advances\npast delivery, or it reports done, blocked, error, or exits. Startup idle\ndoes not complete that task in either mode. Without a launch task, idle\nstill counts as stopped.",
+          "description": "Wait on children. Use all until none is working, or any for news or a message to you.\n\n`all`: until none of the children is working (one that hasn't reported\nyet counts as working). `any`: the parent's unseen news (a turn ended, it\nblocked, it hit an error, it exited), else the next child to stop working.\nFor the parent itself, a message typed into it while it worked also ends the wait\n(reason `message`). With no news, message, or working child, `any` returns immediately.\nA child with a sent launch task counts as working until its turn advances\npast delivery, or it reports done, blocked, error, or exits. Startup idle\ndoes not complete that task in either mode. Without a launch task, idle\nstill counts as stopped.",
           "name": "children",
           "required": false,
           "schema": {
@@ -2791,7 +4973,7 @@
                 "type": "null"
               }
             ],
-            "description": "Wait on children instead: all = until none is working, any = next news or a message to you.\n\n`all`: until none of the children is working (one that hasn't reported\nyet counts as working). `any`: the parent's unseen news (a turn ended, it\nblocked, it hit an error, it exited), else the next child to stop working; for the parent\nitself, also a message typed into it while it worked (reason `message`).\nA child with a sent launch task counts as working until its turn advances\npast delivery, or it reports done, blocked, error, or exits. Startup idle\ndoes not complete that task in either mode. Without a launch task, idle\nstill counts as stopped."
+            "description": "Wait on children. Use all until none is working, or any for news or a message to you.\n\n`all`: until none of the children is working (one that hasn't reported\nyet counts as working). `any`: the parent's unseen news (a turn ended, it\nblocked, it hit an error, it exited), else the next child to stop working.\nFor the parent itself, a message typed into it while it worked also ends the wait\n(reason `message`). With no news, message, or working child, `any` returns immediately.\nA child with a sent launch task counts as working until its turn advances\npast delivery, or it reports done, blocked, error, or exits. Startup idle\ndoes not complete that task in either mode. Without a launch task, idle\nstill counts as stopped."
           }
         },
         {
@@ -2876,6 +5058,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.keys",
@@ -2957,6 +5146,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.interrupt",
@@ -3036,6 +5232,13 @@
             "kind": "internal"
           },
           "message": "internal"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.put",
@@ -3385,6 +5588,13 @@
             "kind": "needs_update"
           },
           "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "machine.exec",
@@ -3403,11 +5613,11 @@
           }
         },
         {
-          "description": "Working directory (default: where hc runs; through the API, the core's;\nwith --on, that machine's home).",
+          "description": "Working directory (default: where dgrn runs; through the API, the core's;\nwith --on, that machine's home).",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Working directory (default: where hc runs; through the API, the core's;\nwith --on, that machine's home).",
+            "description": "Working directory (default: where dgrn runs; through the API, the core's;\nwith --on, that machine's home).",
             "type": [
               "string",
               "null"
@@ -3452,11 +5662,11 @@
           }
         },
         {
-          "description": "Run it on another machine (see `hc machine ls`).",
+          "description": "Run it on another machine (see `dgrn machine ls`).",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "Run it on another machine (see `hc machine ls`).",
+            "description": "Run it on another machine (see `dgrn machine ls`).",
             "type": [
               "string",
               "null"
@@ -3535,17 +5745,24 @@
             "kind": "needs_update"
           },
           "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "file.read",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Where a relative path starts (default: where hc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "description": "Where a relative path starts (default: where dgrn runs; through the API,\nthe core's; with --on, that machine's home).",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Where a relative path starts (default: where hc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "description": "Where a relative path starts (default: where dgrn runs; through the API,\nthe core's; with --on, that machine's home).",
             "type": [
               "string",
               "null"
@@ -3581,11 +5798,11 @@
           }
         },
         {
-          "description": "On another machine (see `hc machine ls`).",
+          "description": "On another machine (see `dgrn machine ls`).",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "On another machine (see `hc machine ls`).",
+            "description": "On another machine (see `dgrn machine ls`).",
             "type": [
               "string",
               "null"
@@ -3646,17 +5863,24 @@
             "kind": "needs_update"
           },
           "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "file.write",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Where a relative path starts (default: where hc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "description": "Where a relative path starts (default: where dgrn runs; through the API,\nthe core's; with --on, that machine's home).",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Where a relative path starts (default: where hc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "description": "Where a relative path starts (default: where dgrn runs; through the API,\nthe core's; with --on, that machine's home).",
             "type": [
               "string",
               "null"
@@ -3673,11 +5897,11 @@
           }
         },
         {
-          "description": "On another machine (see `hc machine ls`).",
+          "description": "On another machine (see `dgrn machine ls`).",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "On another machine (see `hc machine ls`).",
+            "description": "On another machine (see `dgrn machine ls`).",
             "type": [
               "string",
               "null"
@@ -3759,17 +5983,24 @@
             "kind": "needs_update"
           },
           "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "file.edit",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Where a relative path starts (default: where hc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "description": "Where a relative path starts (default: where dgrn runs; through the API,\nthe core's; with --on, that machine's home).",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Where a relative path starts (default: where hc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "description": "Where a relative path starts (default: where dgrn runs; through the API,\nthe core's; with --on, that machine's home).",
             "type": [
               "string",
               "null"
@@ -3789,11 +6020,11 @@
           }
         },
         {
-          "description": "On another machine (see `hc machine ls`).",
+          "description": "On another machine (see `dgrn machine ls`).",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "On another machine (see `hc machine ls`).",
+            "description": "On another machine (see `dgrn machine ls`).",
             "type": [
               "string",
               "null"
@@ -3847,6 +6078,13 @@
             "kind": "needs_update"
           },
           "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "doc.get",
@@ -3925,6 +6163,13 @@
             "kind": "needs_update"
           },
           "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "doc.set",
@@ -4021,6 +6266,16 @@
           }
         },
         {
+          "description": "Also hear `history` events about the selected terminals: their stored lines moved, so a viewer paging\nthrough them asks `terminal.history.metrics` again. At most 4 a second for each terminal, and only about\na terminal here (one on another machine is asked about by polling). Without it no `history` event is\never sent: a plain subscriber that fell behind would otherwise be reset by them.",
+          "name": "history",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Also hear `history` events about the selected terminals: their stored lines moved, so a viewer paging\nthrough them asks `terminal.history.metrics` again. At most 4 a second for each terminal, and only about\na terminal here (one on another machine is asked about by polling). Without it no `history` event is\never sent: a plain subscriber that fell behind would otherwise be reset by them.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Only terminals carrying all of these labels (repeatable).",
           "name": "labels",
           "required": false,
@@ -4054,7 +6309,7 @@
       }
     },
     {
-      "description": "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",
+      "description": "Add another machine: dial it over ssh, check that dgrn answers there, and keep it under a name.",
       "errors": [
         {
           "code": -32602,
@@ -4087,9 +6342,9 @@
         {
           "code": -32000,
           "data": {
-            "kind": "hc_missing"
+            "kind": "dgrn_missing"
           },
-          "message": "hc_missing"
+          "message": "dgrn_missing"
         },
         {
           "code": -32000,
@@ -4097,6 +6352,13 @@
             "kind": "incompatible"
           },
           "message": "incompatible"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "machine.add",
@@ -4115,11 +6377,11 @@
           }
         },
         {
-          "description": "The hc session on that machine (default: its default).",
+          "description": "The dgrn session on that machine (default: its default).",
           "name": "session",
           "required": false,
           "schema": {
-            "description": "The hc session on that machine (default: its default).",
+            "description": "The dgrn session on that machine (default: its default).",
             "type": [
               "string",
               "null"
@@ -4139,12 +6401,12 @@
           }
         },
         {
-          "description": "Mark it short-lived (a sandbox for a task), so clients can show it apart\nfrom machines that stay. hc treats it like any other; remove it with\n`hc machine rm`.",
+          "description": "Hide from interactive pickers and client sidebars (e.g. short-lived\nsandboxes). dgrn treats it like any other machine; remove it with\n`dgrn machine rm`.",
           "name": "temporary",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Mark it short-lived (a sandbox for a task), so clients can show it apart\nfrom machines that stay. hc treats it like any other; remove it with\n`hc machine rm`.",
+            "description": "Hide from interactive pickers and client sidebars (e.g. short-lived\nsandboxes). dgrn treats it like any other machine; remove it with\n`dgrn machine rm`.",
             "type": "boolean"
           }
         },
@@ -4170,7 +6432,15 @@
     },
     {
       "description": "The machines this core has added.",
-      "errors": [],
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
       "name": "machine.list",
       "paramStructure": "by-name",
       "params": [],
@@ -4190,6 +6460,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "machine.connect",
@@ -4235,6 +6512,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "machine.rename",
@@ -4267,7 +6551,7 @@
       }
     },
     {
-      "description": "Forget a machine. Its terminals keep running there.",
+      "description": "Forget an SSH machine or revoke a network device (admins only). Its terminals keep running there.",
       "errors": [
         {
           "code": -32000,
@@ -4275,6 +6559,27 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
         }
       ],
       "name": "machine.rm",
@@ -4288,12 +6593,194 @@
             "description": "The machine's name.",
             "type": "string"
           }
+        },
+        {
+          "description": "Remove only the SSH entry, even when a network device has the same name.",
+          "name": "ssh_only",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Remove only the SSH entry, even when a network device has the same name.",
+            "type": "boolean"
+          }
         }
       ],
       "result": {
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/RemoveResult"
+        }
+      }
+    },
+    {
+      "description": "Update a network device's inbound/outbound scope, admin role, or expiry (admins only).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "machine.access",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Promote or demote admin privileges (on|off).",
+          "name": "admin",
+          "required": false,
+          "schema": {
+            "description": "Promote or demote admin privileges (on|off).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set a new expiry duration from now (e.g. 2h, 7d).",
+          "name": "extend",
+          "required": false,
+          "schema": {
+            "description": "Set a new expiry duration from now (e.g. 2h, 7d).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Who may connect to this device: everyone, nobody, or comma-separated names/keys.",
+          "name": "inbound",
+          "required": false,
+          "schema": {
+            "description": "Who may connect to this device: everyone, nobody, or comma-separated names/keys.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Network device name or key prefix.",
+          "name": "machine",
+          "required": true,
+          "schema": {
+            "description": "Network device name or key prefix.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Remove expiry so the device does not expire.",
+          "name": "no_expiry",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Remove expiry so the device does not expire.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Who this device may connect to: everyone, off, or comma-separated names/keys.",
+          "name": "outbound",
+          "required": false,
+          "schema": {
+            "description": "Who this device may connect to: everyone, off, or comma-separated names/keys.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkAccessResult"
+        }
+      }
+    },
+    {
+      "description": "Block or unblock a network device locally on this core.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "machine.block",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Network device name or key prefix.",
+          "name": "machine",
+          "required": true,
+          "schema": {
+            "description": "Network device name or key prefix.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Allow this device again under the network's access rules.",
+          "name": "off",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Allow this device again under the network's access rules.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NetworkBlockResult"
         }
       }
     },

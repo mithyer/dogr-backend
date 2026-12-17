@@ -128,10 +128,7 @@ fn the_dev_linker_signs_only_the_core_binary_and_only_when_asked() {
     // with no hash on the name. This was skipped once, so a build was signed ad-hoc while the setup looked done.
     let calls = link("build/dogr-backend/1a2b/out/dogr_backend", Some(&keychain));
     assert_eq!(signed(&calls), 2, "{calls}");
-    assert!(
-        calls.lines().filter(|l| l.starts_with("codesign ")).last().unwrap().ends_with("out/dogr_backend"),
-        "{calls}"
-    );
+    assert!(calls.lines().rfind(|l| l.starts_with("codesign ")).unwrap().ends_with("out/dogr_backend"), "{calls}");
     // A build script of the same package is still only linked.
     let calls = link("build/dogr-backend/1a2b/out/build_script_build", Some(&keychain));
     assert_eq!(signed(&calls), 2, "{calls}");

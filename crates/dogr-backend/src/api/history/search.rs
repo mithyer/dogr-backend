@@ -35,6 +35,7 @@ pub(in crate::api) async fn terminal_history_search(
     let found = blocking(move || {
         let req = Request {
             needle: &p.query,
+            regex: p.regex.unwrap_or(false),
             limit,
             cols: p.cols,
             before: p.before,
@@ -43,6 +44,8 @@ pub(in crate::api) async fn terminal_history_search(
         };
         let mut found = search(&source, bounds, &req, &cancelled).map_err(|e| match e.kind() {
             io::ErrorKind::Interrupted => crate::server::cancelled(),
+            // The only input the search itself refuses is an expression that does not compile.
+            io::ErrorKind::InvalidInput => RpcError::invalid_params(e.to_string()),
             _ => unreadable(e),
         })?;
         if let Some(cols) = p.cols {

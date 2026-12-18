@@ -50,8 +50,11 @@ pub struct Hit {
 
 /// What to look for and how far.
 pub struct Request<'a> {
-    /// The text to find. Not empty.
+    /// The text to find, or the regular expression when `regex` is set. Not empty.
     pub needle: &'a str,
+    /// Read `needle` as a regular expression (Rust `regex` syntax, matched case-insensitively against one line's
+    /// text) instead of a literal.
+    pub regex: bool,
     /// The most matches to return; 0 counts instead.
     pub limit: usize,
     /// The width to tell wrapped rows at (at least 1); `None` leaves `Hit::sub_wrap` out.
@@ -87,6 +90,12 @@ const CHUNK_LINES: u64 = 256;
 /// How many characters of a line a preview shows before the match and after it.
 const PREVIEW_BEFORE: usize = 40;
 const PREVIEW_AFTER: usize = 80;
+/// How many characters of the match itself a preview keeps. A literal is never longer (the query is at most 1,024
+/// bytes), but a regular expression can match a whole line, and a preview must stay a few lines of text.
+const PREVIEW_MATCH: usize = 1024;
+/// The largest compiled program, and the largest lazy-DFA cache, of a regular expression, in bytes: a query that would
+/// need more is refused instead of costing the core memory. The default (10 MiB) is for programs a person wrote.
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
 /// What a preview shows where the line goes on.
 const ELLIPSIS: &str = "\u{2026}";
 
@@ -113,6 +122,49 @@ fn occurrences(text: &str, needle: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
+/// How a call finds the matches of its query in a line.
+enum Matcher {
+    /// A literal, lowercased in ASCII (see [`occurrences`]).
+    Literal(Vec<u8>),
+    /// A regular expression, built case-insensitive and with a size limit.
+    Regex(regex::Regex),
+}
+
+impl Matcher {
+    /// The matcher of a query.
+    ///
+    /// * `query` - the text, or the expression when `regex` is set.
+    /// * `regex` - whether `query` is a regular expression.
+    ///
+    /// Returns the matcher, or the reason the expression is not one this core accepts (a syntax error, or a program
+    /// over [`REGEX_SIZE_LIMIT`]).
+    fn new(query: &str, regex: bool) -> Result<Matcher, regex::Error> {
+        if !regex {
+            return Ok(Matcher::Literal(query.to_ascii_lowercase().into_bytes()));
+        }
+        regex::RegexBuilder::new(query)
+            .case_insensitive(true)
+            .size_limit(REGEX_SIZE_LIMIT)
+            .dfa_size_limit(REGEX_SIZE_LIMIT)
+            .build()
+            .map(Matcher::Regex)
+    }
+
+    /// Where the matches are in a line, left to right and not overlapping.
+    ///
+    /// * `text` - the line.
+    ///
+    /// Returns the `(start, end)` bytes. A regular expression's empty matches (`a*` between two letters) are left out:
+    /// there is nothing to show or to jump to. The same line always gives the same matches, which is what lets a
+    /// cursor inside a line (`Cursor::byte_offset`) continue a search with no gap and no repeat.
+    fn spots(&self, text: &str) -> Vec<(usize, usize)> {
+        match self {
+            Matcher::Literal(needle) => occurrences(text, needle),
+            Matcher::Regex(re) => re.find_iter(text).filter(|m| !m.is_empty()).map(|m| (m.start(), m.end())).collect(),
+        }
+    }
+}
+
 /// The match as a viewer shows it.
 ///
 /// * `line` - the line.
@@ -120,9 +172,11 @@ fn occurrences(text: &str, needle: &[u8]) -> Vec<(usize, usize)> {
 /// * `cols` - the width to tell its wrapped row at, if any.
 fn hit(line: &Stored, start: usize, end: usize, cols: Option<u16>) -> Hit {
     let text = &line.text;
-    // Back and forward by characters, so a character is never cut.
+    // Back and forward by characters, so a character is never cut. A match longer than `PREVIEW_MATCH` characters is
+    // shown by its first part: `byte_end` still says where it really ends.
     let from = text[..start].char_indices().rev().nth(PREVIEW_BEFORE - 1).map_or(0, |(i, _)| i);
-    let to = text[end..].char_indices().nth(PREVIEW_AFTER).map_or(text.len(), |(i, _)| end + i);
+    let shown_end = text[start..end].char_indices().nth(PREVIEW_MATCH).map_or(end, |(i, _)| start + i);
+    let to = text[shown_end..].char_indices().nth(PREVIEW_AFTER).map_or(text.len(), |(i, _)| shown_end + i);
     let head = if from > 0 { ELLIPSIS } else { "" };
     let tail = if to < text.len() { ELLIPSIS } else { "" };
     let preview_start = head.len() + (start - from);
@@ -132,7 +186,7 @@ fn hit(line: &Stored, start: usize, end: usize, cols: Option<u16>) -> Hit {
         byte_end: end as u32,
         preview: format!("{head}{}{tail}", &text[from..to]),
         preview_start: preview_start as u32,
-        preview_end: (preview_start + (end - start)) as u32,
+        preview_end: (preview_start + (shown_end - start)) as u32,
         sub_wrap: cols.and_then(|cols| sub_wrap_of(line, cols, start)),
         visual_row: None,
     }
@@ -145,10 +199,12 @@ fn hit(line: &Stored, start: usize, end: usize, cols: Option<u16>) -> Hit {
 /// * `req` - what to look for.
 /// * `cancelled` - asked before every chunk of lines is read; `true` ends the call with `ErrorKind::Interrupted`.
 ///
-/// Returns what was found and where it stopped.
+/// Returns what was found and where it stopped. A regular expression that does not compile is an
+/// `ErrorKind::InvalidInput` error, with the reason as its message.
 // TEST: history/search/tests.rs
 pub fn search(lines: &dyn Lines, bounds: Bounds, req: &Request, cancelled: &dyn Fn() -> bool) -> io::Result<Outcome> {
-    let needle = req.needle.to_ascii_lowercase().into_bytes();
+    let matcher = Matcher::new(req.needle, req.regex)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("not a regular expression: {e}")))?;
     let mut out = Outcome { hits: Vec::new(), found: 0, next_before: None, scanned_lines: 0, done: true };
     // Where the scan starts, as the end of the lines it may read, and where it counts lines from. The cursor's own line
     // is not counted (the call that made the cursor counted it), and a cursor at a line's first byte wants nothing of
@@ -180,7 +236,7 @@ pub fn search(lines: &dyn Lines, bounds: Bounds, req: &Request, cancelled: &dyn 
         }
         for line in chunk.iter().rev() {
             bytes += line.text.len() as u64;
-            let mut spots = occurrences(&line.text, &needle);
+            let mut spots = matcher.spots(&line.text);
             // Only the cursor's own line, which is the first one read, has a part that is not wanted.
             if let Some(offset) = offset.take() {
                 spots.retain(|(start, _)| *start < offset);

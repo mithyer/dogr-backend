@@ -73,6 +73,35 @@ fn matches_are_exact_newest_first_over_the_disk_and_the_live_screen() {
 }
 
 #[test]
+fn a_regular_expression_is_matched_against_each_line_and_a_bad_one_is_refused() {
+    let s = small_memory();
+    let t = counting(&s);
+    let mut c = s.connect();
+    let rows = all_rows(&mut c, &t, 200);
+    // The whole line `n1` followed by exactly two more digits ending in 7 or 9, in either case.
+    let pattern = r"^N1\d[79]$";
+    let re = regex::RegexBuilder::new(pattern).case_insensitive(true).build().unwrap();
+    let want: Vec<_> = rows
+        .iter()
+        .rev()
+        .flat_map(|(anchor, text)| {
+            re.find_iter(text).map(|m| (anchor["seq"].as_u64().unwrap(), m.start() as u64, m.end() as u64))
+        })
+        .collect();
+    assert_eq!(want.len(), 20);
+    let found = search(&mut c, &t, json!({"query": pattern, "regex": true, "limit": 1000}));
+    assert_eq!(spots(&found), want);
+    // The same text as a literal is something else, and finds nothing.
+    assert!(search(&mut c, &t, json!({"query": pattern}))["items"].as_array().unwrap().is_empty());
+    // A count of the same expression.
+    let count = search(&mut c, &t, json!({"query": pattern, "regex": true, "limit": 0}));
+    assert_eq!(count["found"], 20);
+    assert_eq!(refused(&mut c, &t, json!({"query": "n1(", "regex": true})), "invalid_params");
+    // A literal with the same characters is not an error.
+    assert!(search(&mut c, &t, json!({"query": "n1(", "regex": false}))["done"] == true);
+}
+
+#[test]
 fn windows_of_lines_chained_by_next_before_are_the_whole_list_with_no_gap_or_repeat() {
     let s = small_memory();
     let t = counting(&s);

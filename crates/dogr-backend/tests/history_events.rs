@@ -74,6 +74,7 @@ fn the_core_says_it_pages_history() {
     let features = hello["result"]["features"].as_array().unwrap();
     assert!(features.contains(&json!("paged_history")), "{hello}");
     assert!(features.contains(&json!("history_fetch_options")), "max_bytes and plain on a fetch: {hello}");
+    assert!(features.contains(&json!("regex_search")), "regex on a search: {hello}");
     // A test core is a plain binary, not the Dogr Backend app: it watches no macOS question, so it must not say it does.
     assert!(!features.contains(&json!("folder_access")), "a plain binary reports no folder question: {hello}");
 }

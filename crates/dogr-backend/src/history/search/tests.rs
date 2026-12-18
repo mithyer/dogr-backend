@@ -64,7 +64,7 @@ impl Lines for Corpus {
 }
 
 fn ask(needle: &str) -> Request<'_> {
-    Request { needle, limit: 200, cols: None, before: None, scan_lines: None, budget: SCAN_BUDGET }
+    Request { needle, regex: false, limit: 200, cols: None, before: None, scan_lines: None, budget: SCAN_BUDGET }
 }
 
 fn run(c: &Corpus, req: &Request) -> Outcome {
@@ -302,4 +302,97 @@ fn eviction_mid_scan_returns_found_hits_instead_of_failing() {
     let outcome = res.expect("eviction of an older segment mid-scan should not discard matches already found");
     assert!(!outcome.hits.is_empty());
     assert!(outcome.done);
+}
+
+/// Every match of `pattern` in the corpus, newest first, as `(seq, start, end)`: found with the `regex` crate on its
+/// own, line by line, not by the search under test.
+fn regex_spots(c: &Corpus, pattern: &str) -> Vec<(u64, u32, u32)> {
+    let re = regex::RegexBuilder::new(pattern).case_insensitive(true).build().unwrap();
+    let mut out = Vec::new();
+    for l in c.lines.iter().rev() {
+        let mut line: Vec<_> = re
+            .find_iter(&l.text)
+            .filter(|m| !m.is_empty())
+            .map(|m| (l.seq, m.start() as u32, m.end() as u32))
+            .collect();
+        line.reverse();
+        out.extend(line);
+    }
+    out
+}
+
+fn ask_regex(pattern: &str) -> Request<'_> {
+    Request { regex: true, ..ask(pattern) }
+}
+
+#[test]
+fn a_regular_expression_finds_its_matches_newest_first_in_either_case() {
+    let c = Corpus::of(&["no", "err 12 and ERR 345", "none", "Err 6"]);
+    let out = run(&c, &ask_regex(r"err \d+"));
+    assert_eq!(spots(&out.hits), [(3, 0, 5), (1, 11, 18), (1, 0, 6)]);
+    assert_eq!((out.found, out.done), (3, true));
+    // The preview marks the match like a literal's.
+    assert_eq!(&out.hits[1].preview[out.hits[1].preview_start as usize..out.hits[1].preview_end as usize], "ERR 345");
+}
+
+#[test]
+fn a_regular_expression_is_anchored_to_one_line_and_skips_empty_matches() {
+    let c = Corpus::of(&["abc", "xabc", "abcx"]);
+    assert_eq!(spots(&run(&c, &ask_regex("^abc$")).hits), [(0, 0, 3)]);
+    // `z*` matches the empty string everywhere: those are not matches.
+    let out = run(&c, &ask_regex("z*"));
+    assert_eq!((out.hits.len(), out.found), (0, 0));
+    // A match never spans two lines, whatever the pattern says.
+    assert!(run(&c, &ask_regex(r"abc\s*xabc")).hits.is_empty());
+}
+
+#[test]
+fn a_regular_expression_may_match_non_ascii_text_and_cuts_no_character() {
+    let c = Corpus::of(&["日本語のテキスト and ÄÖÜ"]);
+    let out = run(&c, &ask_regex("ä.ü"));
+    assert_eq!(spots(&out.hits), regex_spots(&c, "ä.ü"));
+    assert_eq!(out.hits.len(), 1);
+    assert_eq!(out.hits[0].preview, "日本語のテキスト and ÄÖÜ");
+}
+
+#[test]
+fn a_regular_expression_that_does_not_compile_or_is_too_big_is_invalid_input() {
+    let c = Corpus::of(&["abc"]);
+    for pattern in ["a(b", "[z-a]", r"(a{1000}){1000}"] {
+        let e = search(&c, c.bounds(), &ask_regex(pattern), &|| false).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{pattern}: {e}");
+    }
+    // The same text is fine as a literal.
+    assert!(search(&c, c.bounds(), &ask("a(b"), &|| false).is_ok());
+}
+
+#[test]
+fn a_match_longer_than_the_preview_keeps_its_place_and_shows_its_first_part() {
+    let long = format!("start {} end", "w".repeat(3000));
+    let c = Corpus::of(&[&long]);
+    let out = run(&c, &ask_regex("w+"));
+    let h = &out.hits[0];
+    assert_eq!((h.byte_start, h.byte_end), (6, 3006));
+    assert_eq!((h.preview_start, h.preview_end), (6, 6 + PREVIEW_MATCH as u32));
+    assert!(h.preview.len() < 1300, "{}", h.preview.len());
+}
+
+#[test]
+fn pages_of_a_regular_expression_chained_by_next_before_are_the_whole_list() {
+    let c = Corpus::new(0, 40);
+    let want = regex_spots(&c, r"er+\b");
+    assert!(want.len() > 20);
+    for limit in [1, 2, 5, 7] {
+        let mut got = Vec::new();
+        let mut before = None;
+        loop {
+            let out = run(&c, &Request { limit, before, scan_lines: Some(3), ..ask_regex(r"er+\b") });
+            got.extend(spots(&out.hits));
+            if out.done {
+                break;
+            }
+            before = out.next_before;
+        }
+        assert_eq!(got, want, "limit {limit}");
+    }
 }

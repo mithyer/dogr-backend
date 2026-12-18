@@ -147,7 +147,7 @@ methods! { Ctx<'_>;
         "The text between two cells of a terminal's history at the caller's width: rows of one line joined, a newline between lines. Reads across the stored lines and the live screen.",
         errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "denied"];
     "terminal.history.search" => terminal_history_search, HistorySearchParams => HistorySearchResult,
-        "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
+        "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case) or, with `regex`, a regular expression (case-insensitive, one line at a time). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
         errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "cancelled", "denied"];
     "terminal.attach" => terminal_attach, AttachParams => AttachResult,
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",

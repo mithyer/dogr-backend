@@ -18,6 +18,8 @@ pub const FEATURES: &[&str] = &[
     "disk_search",
     // `terminal.history.fetch` takes `max_bytes` (a page is cut to a cost) and `plain` (text only, no styles or links).
     "history_fetch_options",
+    // `terminal.history.search` takes `regex`: the query is a regular expression.
+    "regex_search",
     crate::network::FEATURE,
 ];
 

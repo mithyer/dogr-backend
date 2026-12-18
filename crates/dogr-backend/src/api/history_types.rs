@@ -220,8 +220,15 @@ pub struct HistorySearchParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     pub terminal: String,
     /// The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in
-    /// either case: the rule of the viewer's own search, so a match found here is one the viewer finds.
+    /// either case: the rule of the viewer's own search, so a match found here is one the viewer finds. With `regex`
+    /// it is a regular expression instead.
     pub query: String,
+    /// Read `query` as a regular expression (Rust `regex` syntax, feature `regex_search`) and match it against each
+    /// line's text, case-insensitively (write `(?-i)` to make it exact). A match never spans two lines, and an empty
+    /// match is not one. An expression that does not compile, or that needs more than 1 MiB of program, is
+    /// `invalid_params`. A core older than the feature `regex_search` ignores it and searches for the text itself.
+    /// Default `false`.
+    pub regex: Option<bool>,
     /// Only matches before this place, which is the `next_before` of the call before. Default: from the newest line.
     pub before: Option<Cursor>,
     /// The width the viewer shows the terminal at, at least 1. With it each match says which wrapped row of its line

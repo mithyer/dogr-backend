@@ -4486,7 +4486,7 @@
       }
     },
     {
-      "description": "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
+      "description": "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case) or, with `regex`, a regular expression (case-insensitive, one line at a time). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
       "errors": [
         {
           "code": -32000,
@@ -4580,12 +4580,24 @@
           }
         },
         {
-          "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+          "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds. With `regex`\nit is a regular expression instead.",
           "name": "query",
           "required": true,
           "schema": {
-            "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+            "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds. With `regex`\nit is a regular expression instead.",
             "type": "string"
+          }
+        },
+        {
+          "description": "Read `query` as a regular expression (Rust `regex` syntax, feature `regex_search`) and match it against each\nline's text, case-insensitively (write `(?-i)` to make it exact). A match never spans two lines, and an empty\nmatch is not one. An expression that does not compile, or that needs more than 1 MiB of program, is\n`invalid_params`. A core older than the feature `regex_search` ignores it and searches for the text itself.\nDefault `false`.",
+          "name": "regex",
+          "required": false,
+          "schema": {
+            "description": "Read `query` as a regular expression (Rust `regex` syntax, feature `regex_search`) and match it against each\nline's text, case-insensitively (write `(?-i)` to make it exact). A match never spans two lines, and an empty\nmatch is not one. An expression that does not compile, or that needs more than 1 MiB of program, is\n`invalid_params`. A core older than the feature `regex_search` ignores it and searches for the text itself.\nDefault `false`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         {

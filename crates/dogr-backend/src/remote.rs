@@ -46,7 +46,7 @@ use run::forward_once;
 pub(crate) use run::grant_key;
 #[cfg(test)]
 use viewers::automatic_input;
-use viewers::{RESIZE_LOST, SIZE_CONTROL_LOST, negotiate_size, reattach};
+use viewers::{RESIZE_LOST, SIZE_CONTROL_LOST, negotiate_size, reattach, recover_overflow};
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
 
 #[cfg(test)]
@@ -612,10 +612,8 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                 let _ = line.frames.send(wire::encode(there, wire::CREDIT, &(payload.len() as u32).to_le_bytes()));
             }
             (there, wire::DATA) => {
-                if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
-                    conn.with(|out| {
-                        out.data(*here, &payload);
-                    });
+                if let Some((conn, here)) = forward_relayed_data(&line, there, &payload) {
+                    tokio::spawn(recover_overflow(core.clone(), m.clone(), line.clone(), conn, here, there));
                 }
             }
             (there, wire::RESIZE | wire::SIZE_CONTROL)
@@ -682,6 +680,37 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     }
     if let Some(peer) = &d.network {
         peer.finish();
+    }
+}
+
+/// Forwards one chunk of relayed output to the local viewer; when the viewer's outbox drops its backlog past
+/// `MAX_PENDING`, retires the upstream stream and returns `(conn, here)` so the caller can reattach for a repaint.
+// TEST:remote::tests[relayed_overflow_recovers_with_a_fresh_paint]
+fn forward_relayed_data(line: &Arc<Line>, there: u32, payload: &[u8]) -> Option<Sink> {
+    let (conn, here) = {
+        let streams = lock(&line.streams);
+        let Stream { sink: (conn, here), .. } = streams.get(&there)?;
+        (conn.clone(), *here)
+    };
+    let mut ok = true;
+    conn.with(|out| ok = out.data(here, payload));
+    if ok {
+        return None;
+    }
+    let removed = {
+        let mut streams = lock(&line.streams);
+        if streams.get(&there).is_some_and(|s| Arc::ptr_eq(&s.sink.0, &conn) && s.sink.1 == here) {
+            streams.remove(&there);
+            true
+        } else {
+            false
+        }
+    };
+    if removed {
+        let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
+        Some((conn, here))
+    } else {
+        None
     }
 }
 

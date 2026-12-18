@@ -543,6 +543,32 @@ fn a_stalled_viewer_blocks_nobody_and_catches_up_with_a_repaint() {
 }
 
 #[test]
+fn a_stalled_relayed_viewer_catches_up_with_a_repaint() {
+    let end = Session::new();
+    let mut middle = Session::new();
+    middle.env.push(fake_ssh(&middle, &[("end", &end)]));
+    middle.json(&["machine", "add", "end"]);
+    let flood = after_go(&end, "head -c 8000000 /dev/zero | tr '\\0' x; echo; echo DONE; sleep 100");
+    let t = run(&end, &["sh", "-c", &flood]);
+    let address = format!("end/{t}");
+    let mut stalled = Viewer::attach(&middle, &address, 80, 24, json!({"size_control": true}));
+    stalled.credit = false;
+    let mut live = Viewer::attach(&end, &t, 88, 24, json!({}));
+    go(&end);
+    live.shows("DONE");
+
+    // Let the flood reach `middle` and overflow its viewer outbox before unpausing credit.
+    stalled.drain(Duration::from_millis(500));
+    assert!(stalled.received <= wire::WINDOW, "sent past credit: {}", stalled.received);
+
+    stalled.credit = true;
+    stalled.conn.send(stalled.channel, wire::CREDIT, &(64u32 << 20).to_le_bytes());
+    stalled.shows("DONE");
+    assert_eq!((stalled.leads, stalled.screen.size()), (Some(false), (88, 24)));
+    assert!(stalled.received < 6 << 20, "replayed the whole backlog: {} bytes", stalled.received);
+}
+
+#[test]
 fn a_stalled_viewer_never_prints_the_tail_of_dropped_image_data() {
     let s = Session::new();
     let flood = after_go(

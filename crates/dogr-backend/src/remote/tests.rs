@@ -957,3 +957,70 @@ async fn tell_peer_frames_each_child_note_separately() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn relayed_overflow_recovers_with_a_fresh_paint() {
+    let root = crate::test_tmp().join(format!("dgrn-relay-overflow-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let machine: Machine = serde_json::from_value(json!({
+        "name": "away", "target": "away", "id": "away", "host": "away", "version": "test"
+    }))
+    .unwrap();
+    let conn = Arc::new(Conn::default());
+    conn.with(|out| {
+        out.open(7);
+        out.set_relayed(7, true);
+        // Drain the initial credit window so pending data accumulates in Outbox.
+        assert!(out.data(7, &vec![b'x'; wire::WINDOW]));
+        while out.next_frame().is_some() {}
+    });
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({"features": ["size_control"]}));
+    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None, size_control: true });
+    core.lock().relayed.insert(
+        (conn_key(&conn), 7),
+        Relayed {
+            active_at: std::time::Instant::now(),
+            automatic_input: false,
+            line: line.clone(),
+            there: 17,
+            conn: conn.clone(),
+            machine: machine.id.clone(),
+            terminal: "t1".into(),
+            params: json!({"terminal": "t1", "cols": 80, "rows": 24, "size_control": true}),
+            size_pending: false,
+        },
+    );
+
+    assert!(forward_relayed_data(&line, 17, &vec![b'a'; wire::MAX_PENDING]).is_none());
+    let sink = forward_relayed_data(&line, 17, b"overflow").expect("overflow triggers recovery");
+    assert_eq!(sink.1, 7);
+    assert!(!lock(&line.streams).contains_key(&17));
+    assert_eq!(rx.try_recv().unwrap(), wire::encode(17, wire::CLOSE, b""));
+
+    let recovery = tokio::spawn(viewers::recover_overflow(core.clone(), machine, line.clone(), sink.0, 7, 17));
+    let frame = rx.recv().await.unwrap();
+    let attach: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
+    assert_eq!(attach["method"], "terminal.attach");
+    assert_eq!(attach["params"]["history"], 0);
+    assert_eq!(attach["params"]["resumed"], true);
+    line.take_reply(json!({"id": attach["id"], "result": {"channel": 27, "size_control": true}}));
+    recovery.await.unwrap();
+
+    assert!(forward_relayed_data(&line, 27, b"\x18RECOVERED").is_none());
+    conn.with(|out| {
+        out.credit(7, wire::WINDOW);
+        let data = out.next_frame().expect("fresh repaint after overflow");
+        assert_eq!(&data[wire::HEADER..], b"\x18RECOVERED");
+    });
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}

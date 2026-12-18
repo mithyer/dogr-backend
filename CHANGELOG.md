@@ -1,5 +1,11 @@
 # herdr-core changelog
 
+## [0.1.23-d4] - 2026-12-19
+
+### Fixed
+- **A viewer that reaches this core through another core no longer loses output when it falls far behind.** When a long full redraw (several megabytes) piled up past 4 MiB for a relayed viewer, the output was dropped without a word and the screen could stay half drawn. The core now closes that stream, attaches again, and sends a fresh paint of the screen; the history the viewer already has is kept.
+- **A macOS update of the core stops asking for the Local Network permission again.** The still-running old core now moves into a fixed folder slot instead of a new one each time, so macOS recognises it as the program it already allowed.
+
 ## [0.1.23-d3] - 2026-12-18
 
 ### New

@@ -187,6 +187,11 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
             })
             .collect();
         assert_eq!(retained.len(), 1, "the original holder's bundle is still on disk");
+        // A retained app sits in a fixed-name slot (macOS keeps its Local Network permission per path, so the
+        // names repeat) and the slot says which version it holds.
+        assert_eq!(retained[0].file_name().unwrap(), "slot-0");
+        let recorded = std::fs::read_to_string(retained[0].join("version")).unwrap();
+        assert!(recorded.ends_with('\n') && !recorded.trim().is_empty(), "the slot records a version: {recorded:?}");
         #[cfg(target_os = "macos")]
         {
             let resolved = live_executable(status["holder"]["pid"].as_i64().unwrap());
@@ -200,6 +205,11 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
         assert_ne!(std::fs::metadata(&s.bin).unwrap().ino(), second_inode);
         // Further installs must retain both old holders, not just the last version.
         assert!(retained.iter().all(|slot| slot.exists()));
+        // Both old holders are alive, so the second update took the next slot name and no random one.
+        let mut slots: Vec<_> =
+            std::fs::read_dir(&previous).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        slots.sort();
+        assert_eq!(slots, ["slot-0", "slot-1"]);
         for (id, expected) in [(&t, "got-third"), (&second, "second-third")] {
             s.json(&["send", id, "third"]);
             wait_until("old shells survive repeated updates", || text(&s, id).contains(expected));

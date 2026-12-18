@@ -136,6 +136,15 @@ layout or a workspace to return to, it does not belong here.
   disk for that run: `CARGO_TARGET_DIR=/tmp/dogr-bk-target cargo test --locked -p dogr-backend` (all 53 test targets
   passed: 944 tests, 5 ignored, about 320 s of test time; `foreground` took 2.3 s there and failed after 27 s on the
   external disk). The `dgrn-dev` signing above is the lasting fix for a build kept on the external disk.
+- A macOS update moves the old, still-running core out of `active/` into `versions/slot-N` (`macos_bundle.rs`:
+  `free_slot`, `record_slot_version`). The slot names are fixed on purpose: macOS keeps its Local Network
+  permission per executable path (log lines of `nehelper`: `Found new path ... allowing a new prompt`, then `Local
+  network preference not yet set, prompting`), so a random slot name made every update ask again. A path that
+  already has a permission is allowed again silently after a new build, whatever its UUID (checked 2026-12-18 with
+  a throw-away signed app: both the old moved process and the new one stayed allowed). The slot's `version` file says
+  which release it holds; it is written after the swap, because the slot then holds the previous app. Never go back
+  to random slot names, and never overwrite a running core's bundle in place: an old process whose file was replaced
+  loses its permission and gets `No route to host` until it restarts.
 - Build output goes where cargo's own `CARGO_TARGET_DIR` says, `target/` when it
   is unset. A machine may point it elsewhere (say, a bigger disk), and
   `AGENTS.local.md` says where this one does: read it before running `cargo` or

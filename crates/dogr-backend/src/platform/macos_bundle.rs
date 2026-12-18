@@ -163,8 +163,60 @@ fn activate(staged: &Path, active: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Name prefix of a retained slot under `versions/` (`slot-0`, `slot-1`, ...).
+const SLOT_PREFIX: &str = "slot-";
+
+/// File in a slot that names the version of the app the slot holds, so a person who looks into `versions/` can tell
+/// which release a still-running old core came from.
+const SLOT_VERSION_FILE: &str = "version";
+
+/// The first `versions/slot-N` that does not exist yet, counting from 0.
+///
+/// Why the names are fixed and not random: macOS keeps its Local Network permission per executable path, and a running
+/// old core that is moved into a path macOS has not seen is asked about again. Reusing the same few names after
+/// `reclaim` has freed them keeps the set of paths small, so only the first updates ask and later ones do not.
+/// The caller holds the install lock, so a name that does not exist now is still free when the slot is created.
+///
+/// * `versions` - the `versions/` folder of the install.
+///
+/// Returns the path of the slot to create (not created here).
+/// TEST: macos_bundle.rs[retained_slots_reuse_the_lowest_free_name]
+fn free_slot(versions: &Path) -> PathBuf {
+    (0u32..)
+        .map(|n| versions.join(format!("{SLOT_PREFIX}{n}")))
+        .find(|slot| slot.symlink_metadata().is_err())
+        .expect("the slot counter does not run out")
+}
+
+/// The version an app bundle says it is (`CFBundleShortVersionString`), or None when its `Info.plist` cannot be read.
+fn bundle_version(app: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .ok()?;
+    let version = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !version.is_empty()).then_some(version)
+}
+
+/// Writes the version of the app inside `slot` into the slot's `version` file. Best effort: the file is information for
+/// people, nothing reads it back, so a failure never fails the install.
+///
+/// Call it AFTER the swap: `RENAME_SWAP` leaves the app that was active (the old version) in the staging slot, so what
+/// the slot holds then is the old release. A slot with no app in it (the first install has nothing to retain) gets no file.
+///
+/// * `slot` - a `versions/slot-N` folder that holds `Dogr Backend.app`.
+///
+/// TEST: macos_bundle.rs[a_slot_records_the_version_of_the_bundle_it_holds]
+fn record_slot_version(slot: &Path) {
+    if let Some(version) = bundle_version(&slot.join("Dogr Backend.app")) {
+        let _ = std::fs::write(slot.join(SLOT_VERSION_FILE), format!("{version}\n"));
+    }
+}
+
 /// Keep the newest bundle at one physical path. Old live executables remain
-/// reachable after an atomic rename into retained storage.
+/// reachable after an atomic rename into retained storage, a fixed-name slot (`versions/slot-N`, see `free_slot`)
+/// that records the version it holds.
 pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
     if unsafe { libc::geteuid() } == 0 {
         return Err(io::Error::other("install Dogr Backend as your user, not with sudo"));
@@ -255,7 +307,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
             }
         }
     }
-    let slot = versions.join(super::random_hex());
+    let slot = free_slot(&versions);
     std::fs::create_dir(&slot)?;
     let staged = slot.join("Dogr Backend.app");
     let mut activated = false;
@@ -294,7 +346,10 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         Ok(())
     })();
     if !activated {
-        let _ = std::fs::remove_dir_all(slot);
+        let _ = std::fs::remove_dir_all(&slot);
+    } else if result.is_ok() {
+        // After the swap the slot holds the previous active app: write down which version that is.
+        record_slot_version(&slot);
     }
     // LaunchServices doesn't find apps in hidden folders by itself. Unknown to
     // it, the first Local Network prompt names `dogr-backend` with Apple's generic text.
@@ -483,6 +538,48 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn retained_slots_reuse_the_lowest_free_name() {
+        let versions = std::env::temp_dir().join(format!("dgrn-slots-{}", super::super::random_hex()));
+        std::fs::create_dir_all(&versions).unwrap();
+        assert_eq!(free_slot(&versions), versions.join("slot-0"));
+        std::fs::create_dir(versions.join("slot-0")).unwrap();
+        // Directories of an older layout (random names) and stray files never take a slot name.
+        std::fs::create_dir(versions.join("0395a42deeae4fdc86ab6cd29ba5b1ff")).unwrap();
+        std::fs::write(versions.join("slot-1"), "").unwrap();
+        assert_eq!(free_slot(&versions), versions.join("slot-2"));
+        // A slot freed by `reclaim` is taken again, so the set of paths macOS has seen stays small.
+        std::fs::remove_file(versions.join("slot-1")).unwrap();
+        assert_eq!(free_slot(&versions), versions.join("slot-1"));
+        std::fs::remove_dir(versions.join("slot-0")).unwrap();
+        assert_eq!(free_slot(&versions), versions.join("slot-0"));
+        std::fs::remove_dir_all(versions).unwrap();
+    }
+    #[test]
+    fn a_slot_records_the_version_of_the_bundle_it_holds() {
+        let slot = std::env::temp_dir().join(format!("dgrn-slot-version-{}", super::super::random_hex()));
+        let info = slot.join("Dogr Backend.app/Contents/Info.plist");
+        std::fs::create_dir_all(info.parent().unwrap()).unwrap();
+        // An unreadable Info.plist records nothing.
+        std::fs::write(&info, "not a plist").unwrap();
+        record_slot_version(&slot);
+        assert!(!slot.join(SLOT_VERSION_FILE).exists());
+        std::fs::write(
+            &info,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+             <key>CFBundleShortVersionString</key><string>0.1.22-d4</string>\
+             <key>CFBundleVersion</key><string>0.1.22.4</string></dict></plist>",
+        )
+        .unwrap();
+        record_slot_version(&slot);
+        assert_eq!(std::fs::read_to_string(slot.join(SLOT_VERSION_FILE)).unwrap(), "0.1.22-d4\n");
+        // A slot with no bundle in it (the first install has nothing to retain) gets no file.
+        let empty = slot.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        record_slot_version(&empty);
+        assert!(!empty.join(SLOT_VERSION_FILE).exists());
+        std::fs::remove_dir_all(slot).unwrap();
+    }
     #[test]
     fn reclaim_keeps_live_bundles_and_removes_unused_ones() {
         let root = std::env::temp_dir().join(format!("dgrn-previous-{}", super::super::random_hex()));

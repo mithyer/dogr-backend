@@ -325,6 +325,54 @@
         ],
         "type": "object"
       },
+      "FolderAccess": {
+        "description": "What macOS lets Dogr Backend reach in protected folders. Only a core that runs from the macOS app bundle reports it.",
+        "properties": {
+          "app": {
+            "description": "The app to add under System Settings, Privacy & Security, Full Disk Access.",
+            "type": "string"
+          },
+          "asking": {
+            "description": "Questions on screen right now, oldest first. Each is asked once; its answer covers every program that Dogr Backend\nruns. Empty when nothing is waiting for an answer.",
+            "items": {
+              "$ref": "#/components/schemas/FolderQuestion"
+            },
+            "type": "array"
+          },
+          "full_disk_access": {
+            "description": "True: Full Disk Access is on, so macOS asks no more folder questions. Null: not known.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asking",
+          "app"
+        ],
+        "type": "object"
+      },
+      "FolderQuestion": {
+        "description": "One question macOS has put on screen about a protected folder and nobody has answered yet.",
+        "properties": {
+          "folder": {
+            "description": "Which folder: `desktop`, `documents`, `downloads`, `network_volumes` or `removable_volumes`.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "When the question appeared, in Unix milliseconds. A client can tell a new question from one it already showed.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folder",
+          "since_ms"
+        ],
+        "type": "object"
+      },
       "Foreground": {
         "properties": {
           "argv": {
@@ -2241,6 +2289,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "folder_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FolderAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The questions macOS asks about protected folders. Absent on other systems and when this core does not run from\nthe Dogr Backend app."
+          },
           "holder": {
             "anyOf": [
               {
@@ -2694,7 +2753,7 @@
       "name": "Apache-2.0"
     },
     "title": "dogr-backend",
-    "version": "0.1.23-d2"
+    "version": "0.1.23-d3"
   },
   "methods": [
     {
@@ -4427,7 +4486,7 @@
       }
     },
     {
-      "description": "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
+      "description": "Search a terminal's history, newest line first, for a text (exact except that ASCII letters match in either case) or, with `regex`, a regular expression (case-insensitive, one line at a time). A call looks through at most `scan_lines` lines and returns up to `limit` matches, each with its place in the line and a preview to show. `next_before` goes on from where the call stopped, so the newest window can be searched first and older ones when asked. `limit: 0` only counts.",
       "errors": [
         {
           "code": -32000,
@@ -4521,12 +4580,24 @@
           }
         },
         {
-          "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+          "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds. With `regex`\nit is a regular expression instead.",
           "name": "query",
           "required": true,
           "schema": {
-            "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds.",
+            "description": "The text to find, at most 1,024 bytes. A literal, matched byte for byte except that ASCII letters match in\neither case: the rule of the viewer's own search, so a match found here is one the viewer finds. With `regex`\nit is a regular expression instead.",
             "type": "string"
+          }
+        },
+        {
+          "description": "Read `query` as a regular expression (Rust `regex` syntax, feature `regex_search`) and match it against each\nline's text, case-insensitively (write `(?-i)` to make it exact). A match never spans two lines, and an empty\nmatch is not one. An expression that does not compile, or that needs more than 1 MiB of program, is\n`invalid_params`. A core older than the feature `regex_search` ignores it and searches for the text itself.\nDefault `false`.",
+          "name": "regex",
+          "required": false,
+          "schema": {
+            "description": "Read `query` as a regular expression (Rust `regex` syntax, feature `regex_search`) and match it against each\nline's text, case-insensitively (write `(?-i)` to make it exact). A match never spans two lines, and an empty\nmatch is not one. An expression that does not compile, or that needs more than 1 MiB of program, is\n`invalid_params`. A core older than the feature `regex_search` ignores it and searches for the text itself.\nDefault `false`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         {

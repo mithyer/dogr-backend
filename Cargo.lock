@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "dogr-backend"
-version = "0.1.23-d2"
+version = "0.1.23-d3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",

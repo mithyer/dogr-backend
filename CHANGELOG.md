@@ -1,5 +1,11 @@
 # herdr-core changelog
 
+## [0.1.23-d3] - 2026-12-18
+
+### New
+- **A search of a terminal's history can read a regular expression.** `terminal.history.search` takes `regex` (Rust `regex` syntax, matched against each line without regard to case; write `(?-i)` to make it exact); a pattern that does not compile is refused as `invalid_params`. A core that can do it lists `regex_search` in `hello.features`, and an older core ignores the field and searches for the text itself, so a client checks the feature first.
+- **A core that runs from the Dogr Backend app reports the folder questions macOS asks.** `server.status` has a `folder_access` field while a question waits on the screen, and the core lists `folder_access` in `hello.features`, so a client reads that once instead of asking every core for its status (`docs/security.md`).
+
 ## [0.1.23-d2] - 2026-12-17
 
 The first published release of `dogr-backend`. `0.1.23-d1` below was prepared but never published, so everything under it is part of this release too.

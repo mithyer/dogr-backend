@@ -1,5 +1,10 @@
 # herdr-core changelog
 
+## [0.1.23-d5] - 2026-12-22
+
+### New
+- **An app can ask which session the agent in a terminal is in.** `terminal.resume_args` gives the program, its folder and the values of the arguments the app names (such as `--session`) from the command an agent reported for its next start (OSC 7577). The token and the rest of the command are never sent. It also works for a terminal on another machine whose core has this version.
+
 ## [0.1.23-d4] - 2026-12-19
 
 ### Fixed

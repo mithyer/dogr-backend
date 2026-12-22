@@ -212,6 +212,7 @@ pub fn conn_key(conn: &Arc<Conn>) -> usize {
 const ON_A_TERMINAL: &[&str] = &[
     "terminal.attach",
     "terminal.get",
+    "terminal.resume_args",
     "terminal.kill",
     "terminal.rm",
     "terminal.label",

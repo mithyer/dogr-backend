@@ -893,8 +893,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine access", "machine.access"),
     ("machine block", "machine.block"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// Methods without a command: handshake, opaque document storage, the pieces
+/// of a put between cores, and what only a viewer has a use for.
 pub const API_ONLY: &[&str] = &[
     "hello",
     "doc.get",
@@ -907,6 +907,7 @@ pub const API_ONLY: &[&str] = &[
     "terminal.history.fetch",
     "terminal.history.copy",
     "terminal.history.search",
+    "terminal.resume_args",
 ];
 
 #[cfg(test)]

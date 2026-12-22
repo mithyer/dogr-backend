@@ -81,6 +81,14 @@ Every terminal also keeps the text it printed in `history/<terminal>/`, so `dgrn
 Core and holder logs also live there. Treat the whole directory as private: terminal output and saved screens may contain secrets.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.
 
+### What a client learns of a resume command
+
+A program can report the command that starts it again (OSC 7577); core keeps it for a terminal that is lost.
+The command may carry private arguments, so no terminal record, event or listing contains it.
+`terminal.resume_args` gives a client the program's name, its folder, and the values of the arguments the client names, such as `--session`; never the token or the rest of the command.
+The answer is `null` while there is no such command: the program never reported one, took it back, or ended.
+This keeps secrets out of ordinary answers. It is not an access boundary: a client can control the terminal anyway.
+
 ## macOS asks about folders
 
 The first time a program in a terminal reads Desktop, Documents, Downloads, a network volume or a removable volume, macOS asks whether "Dogr Backend" may. Core and its holders, which keep the terminals, answer to macOS for those programs, so the question names Dogr Backend, not the program.

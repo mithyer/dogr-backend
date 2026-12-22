@@ -208,6 +208,53 @@ fn a_shared_state_directory_disables_resume_without_changing_its_mode() {
 }
 
 #[test]
+fn a_client_reads_named_arguments_of_the_resume_command_until_it_is_cleared() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let t = f.start("replay-clear", true);
+    let ask = |t: &str| {
+        let params = serde_json::json!({"terminal": t, "names": ["resumed", "--absent"]});
+        s.connect().call(1, "terminal.resume_args", params)
+    };
+    wait_until("the reported command", || ask(&t)["result"]["resume"].is_object());
+    let answer = ask(&t);
+    let expected = serde_json::json!({
+        "program": "fixture-resume", "cwd": f.cwd.to_str().unwrap(), "values": {"resumed": "two words"},
+    });
+    assert_eq!(answer["result"]["resume"], expected);
+    let whole = answer.to_string();
+    let token = fs::read_to_string(s.root.join("initial")).unwrap();
+    assert!(!whole.contains("unexpected") && !whole.contains(&token), "{whole}");
+    fs::write(s.root.join("trigger"), b"").unwrap();
+    wait_until("the program took its command back", || ask(&t)["result"]["resume"].is_null());
+    let plain = run(s, &["sleep", "60"]);
+    assert!(ask(&plain)["result"]["resume"].is_null());
+    assert_eq!(ask("t99")["error"]["data"]["kind"], "not_found");
+}
+
+#[test]
+fn a_client_reads_the_arguments_of_a_program_on_another_machine() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let there = f.start("replay-clear", true);
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &f.session)]));
+    s.json(&["machine", "add", "rohan"]);
+    let mut c = s.connect();
+    let mut ask = |t: &str| {
+        c.call(1, "terminal.resume_args", serde_json::json!({"terminal": format!("rohan/{t}"), "names": ["resumed"]}))
+    };
+    wait_until("the reported command", || ask(&there)["result"]["resume"].is_object());
+    assert_eq!(ask(&there)["result"]["resume"]["values"], serde_json::json!({"resumed": "two words"}));
+    assert_eq!(ask("t99")["error"]["data"]["kind"], "not_found");
+}
+
+#[test]
 fn a_pane_discards_its_resume_record_when_state_becomes_shared() {
     if !can_resume() {
         return;

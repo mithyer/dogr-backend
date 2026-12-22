@@ -27,6 +27,8 @@ mod history_types;
 mod history_wire;
 mod machines;
 mod put;
+mod resume;
+pub(crate) use resume::ResumeArgs;
 mod run;
 mod stored;
 mod types;
@@ -37,6 +39,7 @@ mod waiting;
 use history::*;
 use history_types::*;
 use machines::*;
+use resume::*;
 use run::*;
 pub(crate) use run::{child_env, not_stopping, tail, terminal_env, terminal_identity};
 pub use types::*;
@@ -122,6 +125,9 @@ methods! { Ctx<'_>;
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update", "denied"];
     "terminal.get" => terminal_get, TerminalParams => Public,
         "One terminal's facts, live or finished.",
+        errors ["not_found", "machine_unknown", "denied"];
+    "terminal.resume_args" => terminal_resume_args, ResumeArgsParams => ResumeArgsResult,
+        "Named arguments of the resume command the program in a terminal reported (OSC 7577), never the whole command.",
         errors ["not_found", "machine_unknown", "denied"];
     "terminal.kill" => terminal_kill, TerminalParams => Public,
         "End the program: hangup, then terminate, then kill. Returns the observed result.",

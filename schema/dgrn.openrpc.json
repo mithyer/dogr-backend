@@ -1952,6 +1952,50 @@
         ],
         "type": "object"
       },
+      "ResumeArgs": {
+        "description": "What a client may know of a resume command: its program, its folder, and the values it asked for by name.",
+        "properties": {
+          "cwd": {
+            "description": "The folder the command runs in; null if neither the report nor the process told it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "program": {
+            "description": "The program the command starts, as reported: a name or an absolute path.",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The value of each asked name the command has: the argument after it, or what follows `name=`. The first one counts.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "program",
+          "values"
+        ],
+        "type": "object"
+      },
+      "ResumeArgsResult": {
+        "properties": {
+          "resume": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResumeArgs"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null while no program in this terminal has a resume command: it never reported one, took it back, or ended."
+          }
+        },
+        "type": "object"
+      },
       "RunResult": {
         "properties": {
           "address": {
@@ -3820,6 +3864,64 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Named arguments of the resume command the program in a terminal reported (OSC 7577), never the whole command.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.resume_args",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The arguments to look up, as the program writes them (`--session`).",
+          "name": "names",
+          "required": false,
+          "schema": {
+            "default": [],
+            "description": "The arguments to look up, as the program writes them (`--session`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ResumeArgsResult"
         }
       }
     },

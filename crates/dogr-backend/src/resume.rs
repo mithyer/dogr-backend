@@ -1,4 +1,5 @@
-//! Private, per-PTY program resume state. A report is never a launch by itself.
+//! Private, per-PTY program resume state. A report is never a launch by itself. A client gets single arguments of the
+//! command, by name (`terminal.resume_args`), and never the token or the whole command.
 mod launch;
 mod protocol;
 
@@ -182,6 +183,24 @@ impl Resume {
             .map(|(_, record)| record)
     }
 
+    /// What a client may know of the command of the program that runs now: the `names` it asked for, not the rest.
+    /// An owner that was seen gone has none, although its command is still kept for a loss of the terminal.
+    pub(crate) fn args(&self, names: &[String]) -> Option<crate::api::ResumeArgs> {
+        let record = self.choice().filter(|r| r.gone_since.is_none())?;
+        let (program, args) = record.argv.split_first()?;
+        let value = |name: &String| {
+            args.iter().enumerate().find_map(|(i, arg)| match arg.strip_prefix(name.as_str())? {
+                "" => args.get(i + 1).cloned(),
+                rest => rest.strip_prefix('=').map(str::to_owned),
+            })
+        };
+        Some(crate::api::ResumeArgs {
+            program: program.clone(),
+            cwd: record.reported_cwd.clone().or_else(|| record.owner_cwd.clone()),
+            values: names.iter().filter_map(|name| Some((name.clone(), value(name)?))).collect(),
+        })
+    }
+
     pub(crate) fn prepare(
         &self,
         state: &std::path::Path,
@@ -351,6 +370,24 @@ mod tests {
         assert!(s.choice().is_some());
         s.lost(Some(60_000), 69_999, false);
         assert!(s.choice().is_none());
+    }
+
+    #[test]
+    fn a_client_gets_only_the_arguments_it_names() {
+        let mut s = state();
+        let owner = owner(1, 1);
+        let argv = ["agent", "--session", "s1", "--mode=fast", "--secret", "x", "--session", "s2", "--last"];
+        let action = Some(Action::Set { argv: argv.map(String::from).to_vec(), cwd: Some("/work".into()) });
+        s.apply(10, Report { pid: 1, time: 60, action }, 60, |_, _| Some((owner, vec![], None)));
+        let names = ["--session", "--mode", "--last", "--sess", "agent", ""].map(String::from);
+        let args = s.args(&names).unwrap();
+        assert_eq!((args.program.as_str(), args.cwd.as_deref()), ("agent", Some("/work")));
+        let values: Vec<_> = args.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(values, [("--mode", "fast"), ("--session", "s1")]);
+        assert!(!serde_json::to_string(&args).unwrap().contains("secret"));
+        s.check_exit(owner, true, 60_000);
+        assert_eq!(s.args(&names), None, "the program was seen gone");
+        assert!(s.choice().is_some(), "its command is still kept for a loss");
     }
 
     #[test]

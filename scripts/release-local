@@ -1,0 +1,130 @@
+#!/bin/bash
+# A release whose macOS packages are built on this Mac, for when GitHub has no macOS machine to spare. Linux and Windows
+# still come from GitHub: from a build of release.yml without a tag, of the same commit.
+# Run it as `just release-publish <version> local`, which also checks the tree and waits for CI.
+#
+#   scripts/release-local build <commit>     build, sign, notarize and pack macOS; fetch Linux and Windows
+#   scripts/release-local publish <commit>   push the tag and make the GitHub release of those files
+#
+# `build` needs a Developer ID Application certificate in the login keychain (APPLE_SIGNING_IDENTITY picks one when there
+# are several) and the notary key: APPLE_API_KEY_ID, APPLE_API_ISSUER, and APPLE_API_KEY_PATH (the .p8 file) or
+# APPLE_API_KEY (its content). The certificate must be of the team that signed the releases before it
+# (distribution/macos-signing.md).
+# TEST: crates/dogr-backend/tests/macos_distribution.rs[a_local_release_*]
+set -euo pipefail
+
+usage='usage: release-local build|publish commit'
+step=${1:?$usage}
+cd "$(dirname "$0")/.."
+commit=$(git rev-parse --verify "${2:?$usage}^{commit}")
+
+fail() { echo "release-local: $*" >&2; exit 1; }
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/dogr-backend/Cargo.toml | head -1)
+# Asked of cargo, because a checkout can set its target folder in a config file as well as in the environment.
+target_dir=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
+dist=$target_dir/release-local/$commit
+# This fork's own repository: in a clone with an `upstream` remote, `gh` could pick that one.
+GH_REPO=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
+export GH_REPO
+
+# The build of release.yml for this commit that was started by hand, if there is one.
+github_build() {
+  gh run list --workflow release.yml --event workflow_dispatch --commit "$commit" --limit 1 \
+    --json databaseId -q '.[0].databaseId'
+}
+
+# Whether a program for this processor (aarch64 or x86_64) starts here: Intel ones need Rosetta on Apple Silicon.
+runs_here() {
+  local host
+  host=$(uname -m)
+  if [[ $1 == "${host/arm64/aarch64}" ]]; then return 0; fi
+  [[ $1 == x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null
+}
+
+build() {
+  : "${APPLE_API_KEY_ID:?missing notary API key ID}" "${APPLE_API_ISSUER:?missing notary API issuer}"
+  if [[ -z ${APPLE_API_KEY:-} ]]; then
+    APPLE_API_KEY=$(cat "${APPLE_API_KEY_PATH:?missing notary API private key file}")
+  fi
+  export APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+  if [[ -z ${APPLE_SIGNING_IDENTITY:-} ]]; then
+    APPLE_SIGNING_IDENTITY=$(security find-identity -v -p codesigning | awk '/"Developer ID Application:/ {print $2}')
+    [[ -n $APPLE_SIGNING_IDENTITY ]] || fail 'no Developer ID Application certificate in the login keychain'
+    [[ $APPLE_SIGNING_IDENTITY != *$'\n'* ]] || fail 'several Developer ID certificates: set APPLE_SIGNING_IDENTITY'
+  fi
+  export APPLE_SIGNING_IDENTITY
+  # Scripts, tests and signing notes may be newer than the commit; what goes into the packages may not differ from it.
+  git diff --quiet "$commit" -- .cargo Cargo.toml Cargo.lock LICENSE crates distribution vendor \
+    ':(exclude,glob)crates/*/tests/**' ':(exclude,glob)distribution/*.md' ||
+    fail "the sources here are not those of $commit"
+
+  # First, so GitHub works while this Mac builds.
+  local run cpu stage name state started=
+  run=$(github_build)
+  if [[ -z $run ]]; then
+    started=yes
+    gh workflow run release.yml --ref master
+    for _ in {1..60}; do
+      run=$(github_build)
+      [[ -z $run ]] || break
+      sleep 5
+    done
+    [[ -n $run ]] || fail "GitHub started no build of $commit (is it the head of master?)"
+  fi
+
+  rm -rf "$dist"
+  # A program names the source files of its dependencies; on GitHub those are a runner's folders, here a person's.
+  export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$target_dir=/build/target"
+  for cpu in aarch64 x86_64; do
+    cargo build --release --locked --target "$cpu-apple-darwin" -p dogr-backend
+    stage=$dist/$cpu
+    mkdir -p "$stage"
+    cp "$target_dir/$cpu-apple-darwin/release/dogr-backend" "$stage/dogr-backend"
+    if LC_ALL=C grep -qaF "$HOME/" "$stage/dogr-backend"; then fail "the $cpu program names folders of $HOME"; fi
+    if runs_here "$cpu"; then
+      [[ $("$stage/dogr-backend" --version) == "dgrn $version" ]] || fail "the $cpu program is not $version"
+    else
+      echo "release-local: note: $cpu programs do not run on this Mac, so this one was not started"
+    fi
+    sh scripts/mac-bundle "$stage/dogr-backend" "$stage/Dogr Backend.app" "$version"
+    for name in "$stage/Dogr Backend.app" "$stage/dogr-backend"; do
+      bash scripts/mac-sign "$name"
+      bash scripts/mac-notarize "$name"
+    done
+    sh scripts/package "$stage/Dogr Backend.app" "$dist/dogr-backend-macos-$cpu.tar.gz"
+  done
+
+  for name in linux-x86_64 linux-aarch64 windows-x86_64; do
+    while :; do
+      # Asked before the download, so a file that arrives in between is not taken for missing.
+      state=$(gh run view "$run" --json status -q .status)
+      if gh run download "$run" --name "dogr-backend-$name" --dir "$dist"; then break; fi
+      [[ $state != completed ]] || fail "run $run has no $name; try: gh run rerun $run --failed"
+      sleep 20
+    done
+  done
+  # Its macOS jobs may still wait for a machine nobody needs any more. A build that somebody else started goes on.
+  if [[ -n $started && $(gh run view "$run" --json status -q .status) != completed ]]; then gh run cancel "$run" || true; fi
+  echo "release-local: packages of $version ($commit) are in $dist"
+}
+
+publish() {
+  local name tag=v$version
+  for name in macos-aarch64.tar.gz macos-x86_64.tar.gz linux-x86_64.tar.gz linux-aarch64.tar.gz windows-x86_64.zip; do
+    [[ -f $dist/dogr-backend-$name ]] || fail "no dogr-backend-$name in $dist: run build first"
+  done
+  # A tag from an earlier, failed try is used again; one on another commit makes `git tag` fail.
+  if [[ $(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true) != "$commit" ]]; then git tag "$tag" "$commit"; fi
+  # The pushed tag would start release.yml, which builds and publishes the same version again. GitHub drops the events
+  # of a workflow that is off, so it is on again only after the files are up.
+  trap 'gh workflow enable release.yml || echo "release-local: turn it on by hand: gh workflow enable release.yml" >&2' EXIT
+  gh workflow disable release.yml
+  git push origin "$tag"
+  RELEASES_URL="https://github.com/$GH_REPO/releases" bash scripts/github-release "$tag" "$dist"
+}
+
+case $step in
+  build | publish) "$step" ;;
+  *) fail "$usage" ;;
+esac

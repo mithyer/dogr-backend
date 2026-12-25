@@ -157,16 +157,6 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Manifest
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          export NOTES="$(awk -v heading="## [$version] - " 'index($0, heading) == 1 { found = 1; next } found && /^## / { exit } found && /^- / { sub(/^- /, ""); print; exit }' CHANGELOG.md)"
-          printf '%s\n' "${NOTES:-dogr-backend $version}" > notes.txt
-          scripts/manifest dist > dist/manifest.json && cat dist/manifest.json
-      # A draft first, published once every file is up: `latest` (what `dgrn update` reads) only moves then.
+      # scripts/release-local publishes with the same script when the macOS packages are built on a Mac by hand.
       - name: Publish
-        run: |
-          gh release create "$GITHUB_REF_NAME" dist/dogr-backend-*.tar.gz dist/dogr-backend-*.zip dist/manifest.json \
-            distribution/install.sh distribution/install.ps1 \
-            --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.txt
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        run: scripts/github-release "$GITHUB_REF_NAME" dist

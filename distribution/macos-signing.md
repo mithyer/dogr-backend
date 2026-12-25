@@ -14,6 +14,17 @@ Tag pushes require all five secrets. Both macOS architectures are signed with
 hardened runtime and notarized before packaging; rejection fails the release.
 Manual/untagged release builds use ad-hoc signing without production credentials.
 
+When GitHub has no macOS machine to spare, `just release-publish <version> local`
+builds, signs and notarizes both macOS packages on the maintainer's Mac
+(`scripts/release-local`) and publishes them with the Linux and Windows files of
+an untagged GitHub build of the same commit. CI must be green there too. It uses a
+Developer ID Application certificate of the login keychain, which must be of the
+same team as the secret above, and reads `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`
+and `APPLE_API_KEY_PATH` (the `.p8` file) from the environment. Without Rosetta
+the Intel program is signed and notarized but not started. If it stops after
+the tag was pushed, delete the draft release, if there is one, and run
+`scripts/release-local publish <commit>` again.
+
 The signature uses the stable identifier `dev.dogr.backend`. The executable has
 a bound Info.plist naming **Dogr Backend** and explaining privacy requests made
 by terminal programs. Existing Herdr.app grants do not transfer. Grants to
@@ -64,7 +75,8 @@ if privacy access is broken. Updates never kill them automatically.
 
 The tag release is the Developer ID/notarization check. If signing,
 notarization or Gatekeeper assessment fails, the build fails and nothing
-publishes. No separate manual workflow receives Apple credentials.
+publishes. No separate manual workflow receives Apple credentials. A local
+release goes through the same `mac-sign` and `mac-notarize` checks on that Mac.
 
 For native scratch checks, `tests/macos.rs` verifies launchd isolation and the
 embedded identity. Compile `crates/dogr-backend/tests/macos-dyld.c` with `cc`

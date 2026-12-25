@@ -106,13 +106,18 @@ release-prepare version:
     git commit -m "chore: release {{version}}"
     @echo "v{{version}} prepared. Review it, then: just release-publish {{version}}"
 
+# With `local` as the second word the macOS packages are built, signed and notarized on this Mac instead of waiting for
+# GitHub's macOS machines, and the release is made from here (scripts/release-local says what it needs).
+#
 # Push master, wait for its CI to pass, then push the tag (starts the release). Red CI publishes nothing.
 [unix]
-release-publish version:
+release-publish version macos="github":
+    @case "{{macos}}" in github|local) ;; *) echo "error: build macOS on github or local, not {{macos}}"; exit 1 ;; esac
     @[ -z "$(git status --porcelain)" ] || { echo "error: working tree must be clean"; exit 1; }
     @grep -q '^version = "{{version}}"' crates/dogr-backend/Cargo.toml || { echo "error: this checkout is not {{version}}; run just release-prepare {{version}}"; exit 1; }
     @! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null || { echo "error: v{{version}} already exists"; exit 1; }
     git push origin HEAD:master
+    @[ "{{macos}}" = github ] || scripts/release-local build HEAD
     @sha="$(git rev-parse HEAD)"; run=""; \
     for _ in $(seq 60); do \
         run="$(gh run list --workflow ci --commit "$sha" --json databaseId -q '.[0].databaseId')"; \
@@ -120,6 +125,7 @@ release-publish version:
     done; \
     [ -n "$run" ] || { echo "error: no CI run for $sha"; exit 1; }; \
     gh run watch "$run" --exit-status --interval 30 || { echo "error: CI failed; nothing published"; exit 1; }
-    git tag v{{version}}
-    git push origin v{{version}}
-    @echo "v{{version}} tagged: the release workflow builds and publishes it"
+    @if [ "{{macos}}" = local ]; then scripts/release-local publish HEAD; else \
+        git tag v{{version}} && git push origin v{{version}} && \
+        echo "v{{version}} tagged: the release workflow builds and publishes it"; \
+    fi

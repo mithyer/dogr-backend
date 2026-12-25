@@ -1,10 +1,11 @@
 #!/bin/sh
 # Assemble before signing; the same metadata is embedded in the executable.
+# The version is asked of the program, or given for one that does not run on this processor.
 set -eu
-bin=${1:?usage: mac-bundle dogr-backend output.app}
-app=${2:?usage: mac-bundle dogr-backend output.app}
+bin=${1:?usage: mac-bundle dogr-backend output.app [version]}
+app=${2:?usage: mac-bundle dogr-backend output.app [version]}
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-version=$("$bin" --version)
+version=${3:-$("$bin" --version)}
 version=${version#dgrn }
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/dogr-backend"

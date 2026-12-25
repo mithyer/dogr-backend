@@ -66,6 +66,13 @@ capacity, not a failure of the code, so `gh run rerun <run> --failed` is enough.
 Keep `macos-26` when an upstream sync brings another runner. After changing a
 runner, try `gh workflow run release.yml --ref master` before pushing a tag.
 
+The macOS packages can be built on the maintainer's Mac instead:
+`just release-publish <version> local` (`scripts/release-local`,
+`distribution/macos-signing.md`). CI must still be green. It turns `release.yml`
+off while it pushes the tag, because that tag would start a second release, and on
+again at the end; if it was killed in between, run `gh workflow enable release.yml`.
+Both ways make the GitHub release with `scripts/github-release`: change it there.
+
 `dgrn --skill` prints the manual in `crates/dogr-backend/src/SKILL.md`. The
 installable skill is the short stub in `skills/dogr-backend/SKILL.md`: it says
 when to use dgrn and points to `dgrn --skill`, so it rarely changes.

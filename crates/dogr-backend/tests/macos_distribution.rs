@@ -58,7 +58,8 @@ fn script(s: &Scratch, name: &str, args: impl IntoIterator<Item = impl AsRef<OsS
         .env("PATH", format!("{}:{}", s.root.join("tools").display(), std::env::var("PATH").unwrap()))
         .env("CALLS", s.root.join("calls"))
         .env_remove("APPLE_CERTIFICATE_P12")
-        .env_remove("APPLE_CERTIFICATE_PASSWORD");
+        .env_remove("APPLE_CERTIFICATE_PASSWORD")
+        .env_remove("APPLE_SIGNING_IDENTITY");
     cmd
 }
 
@@ -129,6 +130,21 @@ fn the_bundle_version_is_digits_and_periods_even_for_a_fork_build() {
         assert!(plist.contains(&format!("<key>CFBundleVersion</key><string>{build}</string>")), "{plist}");
         assert!(plist.contains(&format!("<key>CFBundleShortVersionString</key><string>{version}</string>")), "{plist}");
     }
+}
+
+/// A binary for another processor may not run here (Intel on a Mac without Rosetta), so its version can be given.
+// TEST-FOR: scripts/mac-bundle
+#[test]
+fn a_bundle_can_be_made_of_a_binary_that_does_not_run_here() {
+    let s = Scratch::new();
+    let bin = s.root.join("dogr-backend");
+    std::fs::write(&bin, "not for this processor").unwrap();
+    let app = s.root.join("Dogr Backend.app");
+    let args = [bin.as_os_str(), app.as_os_str(), OsStr::new("0.1.23-d5")];
+    let out = script(&s, "mac-bundle", args).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("<key>CFBundleVersion</key><string>0.1.23.5</string>"), "{plist}");
 }
 
 /// The development linker signs the core binary with the local `dgrn-dev` certificate, so macOS sees one program
@@ -304,6 +320,156 @@ fn production_signing_covers_both_release_targets() {
         assert!(calls.contains("codesign --verify --strict"), "{calls}");
         assert!(calls.contains("security delete-keychain"), "{calls}");
     }
+}
+
+/// On a person's own Mac the Developer ID certificate is already in the login keychain: `APPLE_SIGNING_IDENTITY` names
+/// it, and no keychain is made, searched or deleted.
+// TEST-FOR: scripts/mac-sign
+#[test]
+fn mac_sign_can_use_an_identity_of_the_login_keychain() {
+    let s = Scratch::new();
+    std::fs::write(s.root.join("dogr-backend"), "standalone").unwrap();
+    for name in ["codesign", "python3", "security"] {
+        stub(&s, name, "exit 0");
+    }
+    let out =
+        script(&s, "mac-sign", [s.root.join("dogr-backend")]).env("APPLE_SIGNING_IDENTITY", "ABCDEF").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let calls = std::fs::read_to_string(s.root.join("calls")).unwrap();
+    let sign = calls.lines().find(|l| l.starts_with("codesign --force")).expect("not signed");
+    for option in ["--timestamp", "--options runtime", "--identifier dev.dogr.backend", "--sign ABCDEF"] {
+        assert!(sign.contains(option), "{sign}");
+    }
+    assert!(!calls.contains("security "), "{calls}");
+}
+
+/// The five archives of a release, as `scripts/manifest` and `dgrn update` name them.
+const ARCHIVES: [&str; 5] = [
+    "macos-aarch64.tar.gz",
+    "macos-x86_64.tar.gz",
+    "linux-x86_64.tar.gz",
+    "linux-aarch64.tar.gz",
+    "windows-x86_64.zip",
+];
+
+/// Stand-ins for `git` and `gh` as `scripts/release-local` calls them: the commit is `c0ffee`, GitHub has one build of
+/// it (run 7) whose files can be downloaded, and a push fails when `PUSH_FAILS` is set.
+fn stub_git_and_github(s: &Scratch) {
+    stub(
+        s,
+        "git",
+        "case \"$*\" in *refs/tags*) exit 1 ;; *rev-parse*) echo c0ffee ;; *get-url*) echo git@github.com:me/dogr-backend.git ;; push*) [ -z \"${PUSH_FAILS:-}\" ] ;; esac",
+    );
+    stub(
+        s,
+        "gh",
+        "case \"$1 $2\" in 'run list') echo 7 ;; 'run view') echo completed ;; 'run download') case $5 in *windows*) end=zip ;; *) end=tar.gz ;; esac; echo x > \"$7/$5.$end\" ;; esac",
+    );
+}
+
+/// `release-local build`: both macOS packages are built, signed and notarized here; Linux and Windows are the files
+/// GitHub built from the same commit.
+// TEST-FOR: scripts/release-local
+#[test]
+fn a_local_release_builds_macos_here_and_takes_the_rest_from_github() {
+    let s = Scratch::new();
+    stub_git_and_github(&s);
+    let target = s.root.join("target");
+    let version = env!("CARGO_PKG_VERSION");
+    stub(
+        &s,
+        "cargo",
+        &format!(
+            "case $1 in metadata) echo '{{\"target_directory\":\"{0}\"}}' ;; build) mkdir -p \"{0}/$5/release\"; printf '#!/bin/sh\\necho dgrn {version}\\n' > \"{0}/$5/release/dogr-backend\"; chmod 755 \"{0}/$5/release/dogr-backend\" ;; esac",
+            target.display()
+        ),
+    );
+    stub(&s, "codesign", "case $* in *-dvv*) echo 'Authority=Developer ID Application: Test' >&2 ;; esac");
+    for name in ["python3", "ditto", "spctl"] {
+        stub(&s, name, "exit 0");
+    }
+    stub(&s, "xcrun", "case $2 in submit) echo '{\"id\":\"test-id\",\"status\":\"Accepted\"}' ;; esac");
+    stub(&s, "security", "echo '1) ABCDEF \"Developer ID Application: Test\"'");
+    let key = s.root.join("key.p8");
+    std::fs::write(&key, "test-private-key").unwrap();
+    let build = |key: &std::path::Path| {
+        script(&s, "release-local", ["build", "HEAD"])
+            .env_remove("APPLE_API_KEY")
+            .env("APPLE_API_KEY_PATH", key)
+            .env("APPLE_API_KEY_ID", "test-key-id")
+            .env("APPLE_API_ISSUER", "test-issuer")
+            .output()
+            .unwrap()
+    };
+
+    // Without the notary key it stops before anything is built or asked of GitHub.
+    assert!(!build(&s.root.join("missing.p8")).status.success());
+    let calls = std::fs::read_to_string(s.root.join("calls")).unwrap();
+    assert!(!calls.contains("cargo build") && !calls.contains("gh "), "{calls}");
+
+    let out = build(&key);
+    assert!(out.status.success(), "{out:?}");
+    for name in ARCHIVES {
+        assert!(target.join(format!("release-local/c0ffee/dogr-backend-{name}")).is_file(), "{name}: {out:?}");
+    }
+    let calls = std::fs::read_to_string(s.root.join("calls")).unwrap();
+    // The app and the standalone program, for each of the two processors.
+    assert_eq!(calls.matches("notarytool submit").count(), 4, "{calls}");
+    assert!(calls.contains("--sign ABCDEF") && !calls.contains("--sign -"), "{calls}");
+    // Run 7 was there already, so it is not this script's to start or to cancel.
+    assert!(!calls.contains("gh workflow run") && !calls.contains("gh run cancel"), "{calls}");
+    // The key is a secret: no command line ever holds it.
+    assert!(!calls.contains("test-private-key"), "{calls}");
+}
+
+/// `release-local publish`: the tag must not start the release workflow a second time, so that is off while the tag is
+/// pushed and on again afterwards, whatever happens; the release is a draft until every file is up.
+// TEST-FOR: scripts/release-local, scripts/github-release
+#[test]
+fn a_local_release_publishes_without_a_second_build_on_github() {
+    let version = env!("CARGO_PKG_VERSION");
+    for (missing, push_fails) in [(false, false), (true, false), (false, true)] {
+        let s = Scratch::new();
+        stub_git_and_github(&s);
+        stub(&s, "cargo", &format!("echo '{{\"target_directory\":\"{}\"}}'", s.root.display()));
+        let dist = s.root.join("release-local/c0ffee");
+        std::fs::create_dir_all(&dist).unwrap();
+        for name in &ARCHIVES[usize::from(missing)..] {
+            std::fs::write(dist.join(format!("dogr-backend-{name}")), name).unwrap();
+        }
+        let mut cmd = script(&s, "release-local", ["publish", "HEAD"]);
+        if push_fails {
+            cmd.env("PUSH_FAILS", "1");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.success(), !missing && !push_fails, "{out:?}");
+        let calls = std::fs::read_to_string(s.root.join("calls")).unwrap();
+        let at = |what: &str| calls.lines().position(|l| l.starts_with(what));
+        if missing {
+            assert!(at("git tag").is_none() && at("git push").is_none() && at("gh workflow").is_none(), "{calls}");
+            continue;
+        }
+        let tag = format!("git tag v{version} c0ffee");
+        let (tag, off, push, on) =
+            (at(&tag), at("gh workflow disable"), at("git push origin v"), at("gh workflow enable"));
+        assert!(tag.is_some() && tag < push && off.is_some() && off < push && push < on, "{calls}");
+        if push_fails {
+            assert!(at("gh release").is_none(), "{calls}");
+            continue;
+        }
+        let (draft, live) = (at("gh release create"), at("gh release edit"));
+        assert!(push < draft && draft < live && live < on, "{calls}");
+        let draft = calls.lines().nth(draft.unwrap()).unwrap();
+        for file in ARCHIVES.iter().chain(&["manifest.json", "install.sh", "install.ps1", "--draft", "--verify-tag"]) {
+            assert!(draft.contains(file), "{file}: {draft}");
+        }
+        let manifest = std::fs::read_to_string(dist.join("manifest.json")).unwrap();
+        let url = format!("https://github.com/me/dogr-backend/releases/download/v{version}/dogr-backend-macos-x86_64");
+        assert!(manifest.contains(&url), "{manifest}");
+    }
+    // The workflow makes its release with the same script, so the two ways cannot drift apart.
+    let workflow = std::fs::read_to_string(format!("{ROOT}/.github/workflows/release.yml")).unwrap();
+    assert!(workflow.contains("scripts/github-release \"$GITHUB_REF_NAME\" dist"));
 }
 
 #[test]

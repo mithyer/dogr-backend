@@ -1,5 +1,6 @@
 #!/bin/bash
-# APPLE_CERTIFICATE_P12 is a base64-encoded Developer ID Application .p12.
+# APPLE_CERTIFICATE_P12 is a base64-encoded Developer ID Application .p12. On a person's own Mac,
+# APPLE_SIGNING_IDENTITY names a certificate that is already in the login keychain instead.
 set -euo pipefail
 
 bin=${1:?usage: mac-sign dogr-backend}
@@ -16,6 +17,10 @@ sign_target() {
   codesign --force "${options[@]}" "$@" "$bin"
   codesign --verify --strict "$bin"
 }
+if [[ -n ${APPLE_SIGNING_IDENTITY:-} ]]; then
+  sign_target --timestamp --sign "$APPLE_SIGNING_IDENTITY"
+  exit 0
+fi
 if [[ -z ${APPLE_CERTIFICATE_P12:-} && -z ${APPLE_CERTIFICATE_PASSWORD:-} ]]; then
   sign_target --sign -
   exit 0

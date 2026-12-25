@@ -1,0 +1,23 @@
+#!/bin/bash
+# Make the GitHub release of a tag that is already pushed, from a folder with its archives. The one way to do it, for
+# release.yml and for scripts/release-local. Needs RELEASES_URL (see scripts/manifest) and a signed-in `gh`.
+# TEST: crates/dogr-backend/tests/macos_distribution.rs[a_local_release_publishes_without_a_second_build_on_github]
+set -euo pipefail
+
+tag=${1:?usage: github-release v<version> folder-with-the-archives}
+dist=$(cd "${2:?usage: github-release v<version> folder-with-the-archives}" && pwd)
+cd "$(dirname "$0")/.."
+
+# The first line of the version's CHANGELOG section is the one-line note `dgrn update` shows.
+version=${tag#v}
+NOTES=$(awk -v heading="## [$version] - " 'index($0, heading) == 1 { found = 1; next } found && /^## / { exit } found && /^- / { sub(/^- /, ""); print; exit }' CHANGELOG.md)
+export NOTES=${NOTES:-dogr-backend $version}
+printf '%s\n' "$NOTES" > "$dist/notes.txt"
+scripts/manifest "$dist" > "$dist/manifest.json"
+cat "$dist/manifest.json"
+
+# A draft first, published once every file is up: `latest` (what `dgrn update` reads) only moves then.
+gh release create "$tag" "$dist"/dogr-backend-*.tar.gz "$dist"/dogr-backend-*.zip "$dist/manifest.json" \
+  distribution/install.sh distribution/install.ps1 \
+  --draft --verify-tag --title "$tag" --notes-file "$dist/notes.txt"
+gh release edit "$tag" --draft=false --latest

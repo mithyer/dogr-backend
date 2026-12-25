@@ -1,5 +1,10 @@
 # herdr-core changelog
 
+## [0.1.23-d6] - 2026-12-25
+
+### Fixed
+- **On macOS, programs in terminals no longer lose the local network now and then after an update of the core.** While terminals from before an update were still open, macOS could take the new core for the old one, and connections to devices on the local network failed with `No route to host`, mostly after Wi-Fi dropped and came back. Every build now carries the same program identity (the executable UUID), so macOS cannot mix them up. Copies of 0.1.23-d5 and older can still cause it until their terminals are closed and the next update removes them; macOS may ask for the Local Network permission once more after this update.
+
 ## [0.1.23-d5] - 2026-12-22
 
 ### New

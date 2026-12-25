@@ -32,9 +32,10 @@ jobs:
         include:
           - { name: linux-x86_64, target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
           - { name: linux-aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-22.04-arm }
-          - { name: macos-aarch64, target: aarch64-apple-darwin, runner: macos-15 }
+          # macos-26, not macos-15: jobs there often never get a runner.
+          - { name: macos-aarch64, target: aarch64-apple-darwin, runner: macos-26 }
           # Cross-build on Apple Silicon; verify the Intel binary under Rosetta.
-          - { name: macos-x86_64, target: x86_64-apple-darwin, runner: macos-15 }
+          - { name: macos-x86_64, target: x86_64-apple-darwin, runner: macos-26 }
           - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     # Only tag pushes can use the release environment's Apple certificate.

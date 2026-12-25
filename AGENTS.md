@@ -59,6 +59,13 @@ on purpose: a tag never falls back to the ad-hoc signature, so no release goes
 out that macOS would not trust. Builds without a tag (`workflow_dispatch`) sign
 ad-hoc and publish nothing.
 
+Every macOS job of `ci.yml` and `release.yml` runs on `macos-26` (maintainer's
+decision, 2026-12-25). On `macos-15` a job often ends without a single step and
+with "The job was not acquired by Runner of type hosted": that is GitHub's
+capacity, not a failure of the code, so `gh run rerun <run> --failed` is enough.
+Keep `macos-26` when an upstream sync brings another runner. After changing a
+runner, try `gh workflow run release.yml --ref master` before pushing a tag.
+
 `dgrn --skill` prints the manual in `crates/dogr-backend/src/SKILL.md`. The
 installable skill is the short stub in `skills/dogr-backend/SKILL.md`: it says
 when to use dgrn and points to `dgrn --skill`, so it rarely changes.

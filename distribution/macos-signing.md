@@ -31,6 +31,11 @@ without consent. There is no App Sandbox.
 
 `scripts/mac-bundle` assembles **Dogr Backend.app** with the same Info.plist as
 its executable. `scripts/mac-sign` signs the executable and then the bundle.
+Before that it runs `scripts/mac-uuid`, which gives every build of an architecture
+the same executable UUID: macOS keeps one UUID per identifier for its Local
+Network rules, and builds with different ones take that permission from each
+other while an old copy is kept aside. A crash report therefore names the build by
+its version, not by its UUID.
 `scripts/mac-notarize` submits the bundle zip, waits for acceptance, and staples
 and validates its ticket. The existing macOS archive names contain the complete
 bundle plus a root executable for released updaters. The root and bundled

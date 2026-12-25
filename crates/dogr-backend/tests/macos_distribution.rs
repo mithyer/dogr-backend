@@ -62,6 +62,55 @@ fn script(s: &Scratch, name: &str, args: impl IntoIterator<Item = impl AsRef<OsS
     cmd
 }
 
+/// A minimal thin 64-bit Mach-O: the header, one unrelated load command, then `LC_UUID` when `uuid` is given.
+fn mach_o(cpu: u32, uuid: Option<[u8; 16]>) -> Vec<u8> {
+    const LC_UUID: u32 = 0x1b;
+    const LC_SOURCE_VERSION: u32 = 0x2a;
+    let mut commands: Vec<u8> = [LC_SOURCE_VERSION, 16, 0, 0].iter().flat_map(|n| n.to_le_bytes()).collect();
+    if let Some(uuid) = uuid {
+        commands.extend([LC_UUID, 24].iter().flat_map(|n| n.to_le_bytes()));
+        commands.extend(uuid);
+    }
+    let count = 1 + u32::from(uuid.is_some());
+    let header = [0xfeed_facf, cpu, 0, 2, count, commands.len() as u32, 0, 0];
+    header.iter().flat_map(|n| n.to_le_bytes()).chain(commands).chain(*b"the rest").collect()
+}
+
+/// Every build signed as `dev.dogr.backend` has the same executable UUID per architecture. macOS remembers one UUID
+/// per identifier for its Local Network rules, so an old copy that still runs (`versions/slot-N`) with another UUID
+/// made the installed one lose the local network for seconds whenever macOS rebuilt those rules.
+/// The values are written out here on purpose: changing them brings that fault back for everybody who updates.
+// TEST-FOR: scripts/mac-uuid
+#[test]
+fn every_build_gets_the_same_uuid_for_its_architecture() {
+    let s = Scratch::new();
+    let bin = s.root.join("dogr-backend");
+    let run = |content: &[u8]| {
+        std::fs::write(&bin, content).unwrap();
+        let out = Command::new("python3").arg(format!("{ROOT}/scripts/mac-uuid")).arg(&bin).output().unwrap();
+        (out.status.success(), std::fs::read(&bin).unwrap())
+    };
+    let (arm64, x86_64) = (0x0100_000c, 0x0100_0007);
+    for (cpu, uuid) in [(arm64, ARM64_UUID), (x86_64, X86_64_UUID)] {
+        // Two builds with different UUIDs end up the same, and nothing but the UUID changes.
+        for linked in [[0x11; 16], [0x22; 16]] {
+            let (ok, bytes) = run(&mach_o(cpu, Some(linked)));
+            assert!(ok);
+            assert_eq!(bytes, mach_o(cpu, Some(uuid.to_be_bytes())));
+        }
+    }
+    // Anything it cannot set stops the release instead of shipping a build with a UUID of its own.
+    for content in [mach_o(arm64, None), mach_o(7, Some([0x11; 16])), b"#!/bin/sh\n".to_vec()] {
+        let (ok, bytes) = run(&content);
+        assert!(!ok);
+        assert_eq!(bytes, content, "a refused file is left alone");
+    }
+}
+
+/// The UUIDs `scripts/mac-uuid` writes.
+const ARM64_UUID: u128 = 0x4d5c2e0a_7b1f_4c36_9e52_d0672b8a41f3;
+const X86_64_UUID: u128 = 0x4d5c2e0a_7b1f_4c36_9e52_d0672b8a41f4;
+
 /// Apple documents `CFBundleVersion` as digits and periods only, so a fork build such as `0.1.23-d5` is `0.1.23.5`
 /// there; the text a person reads (`CFBundleShortVersionString`) keeps the full version.
 // TEST-FOR: scripts/mac-bundle and crates/dogr-backend/build.rs (which does the same for the embedded copy, checked
@@ -89,7 +138,7 @@ fn the_bundle_version_is_digits_and_periods_even_for_a_fork_build() {
 #[test]
 fn the_dev_linker_signs_only_the_core_binary_and_only_when_asked() {
     let s = Scratch::new();
-    for name in ["cc", "security", "codesign"] {
+    for name in ["cc", "security", "codesign", "python3"] {
         stub(&s, name, "exit 0");
     }
     let keychain = s.root.join("dgrn-dev.keychain-db");
@@ -123,6 +172,11 @@ fn the_dev_linker_signs_only_the_core_binary_and_only_when_asked() {
     assert!(line.contains("--sign dgrn-dev") && line.contains("--identifier dev.dogr.backend"), "{line}");
     assert!(line.contains(&format!("--keychain {}", keychain.display())), "{line}");
     assert!(line.ends_with("deps/dogr_backend-1a2b"), "{line}");
+    // It carries the identifier, so it needs the shared UUID too, set before the signature covers it.
+    let lines: Vec<_> = calls.lines().collect();
+    let uuid = lines.iter().position(|l| l.starts_with("python3 ")).expect("no UUID set");
+    assert!(lines[uuid].ends_with("/mac-uuid deps/dogr_backend-1a2b"), "{calls}");
+    assert!(lines[uuid + 1..].iter().any(|l| l.starts_with("codesign ")), "UUID before the signature: {calls}");
 
     // The layout of the newer cargo (Rust 1.100): the core binary links to `build/<package>/<hash>/out/dogr_backend`,
     // with no hash on the name. This was skipped once, so a build was signed ad-hoc while the setup looked done.
@@ -138,6 +192,7 @@ fn the_dev_linker_signs_only_the_core_binary_and_only_when_asked() {
 fn mac_sign_uses_runtime_and_entitlements_even_for_ad_hoc_builds() {
     let s = Scratch::new();
     stub(&s, "codesign", "exit 0");
+    stub(&s, "python3", "exit 0");
     std::fs::create_dir_all(s.root.join("dogr-backend/Contents/MacOS")).unwrap();
     let out = script(&s, "mac-sign", [s.root.join("dogr-backend")]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -147,8 +202,14 @@ fn mac_sign_uses_runtime_and_entitlements_even_for_ad_hoc_builds() {
     assert!(calls.contains("--identifier dev.dogr.backend"), "{calls}");
     assert!(calls.contains("--verify --strict"), "{calls}");
     let lines: Vec<_> = calls.lines().collect();
-    assert!(lines[0].ends_with("/Contents/MacOS/dogr-backend"), "nested executable first: {calls}");
-    assert!(lines[1].ends_with("/dogr-backend"), "then bundle: {calls}");
+    assert!(
+        lines[0].starts_with("python3 ")
+            && lines[0].contains("/mac-uuid ")
+            && lines[0].ends_with("/MacOS/dogr-backend"),
+        "the UUID before any signature: {calls}"
+    );
+    assert!(lines[1].ends_with("/Contents/MacOS/dogr-backend"), "nested executable first: {calls}");
+    assert!(lines[2].ends_with("/dogr-backend"), "then bundle: {calls}");
 }
 
 #[test]
@@ -158,6 +219,7 @@ fn release_archive_binaries_verify_independently() {
     let app = s.root.join("Dogr Backend.app");
     std::fs::copy(env!("CARGO_BIN_EXE_dogr-backend"), &bin).unwrap();
     if !cfg!(target_os = "macos") {
+        stub(&s, "python3", "exit 0"); // The binary is no Mach-O here.
         // Model resource sealing: an executable copied out of a signed bundle
         // fails verification until signed again as a standalone target.
         stub(
@@ -190,6 +252,14 @@ fn release_archive_binaries_verify_independently() {
             .output()
             .unwrap();
         assert!(out.status.success(), "{}: {out:?}", path.display());
+        #[cfg(target_os = "macos")]
+        {
+            let exe = if path.is_dir() { path.join("Contents/MacOS/dogr-backend") } else { path };
+            let out = Command::new("dwarfdump").arg("--uuid").arg(&exe).output().unwrap();
+            let shown = String::from_utf8_lossy(&out.stdout).replace('-', "").to_lowercase();
+            let uuid = if cfg!(target_arch = "aarch64") { ARM64_UUID } else { X86_64_UUID };
+            assert!(shown.contains(&format!("{uuid:032x}")), "{}: {shown}", exe.display());
+        }
     }
 }
 
@@ -209,6 +279,7 @@ fn production_signing_covers_both_release_targets() {
             std::fs::write(s.root.join("dogr-backend"), "standalone").unwrap();
         }
         stub(&s, "codesign", "exit 0");
+        stub(&s, "python3", "exit 0");
         stub(
             &s,
             "security",

@@ -145,6 +145,19 @@ layout or a workspace to return to, it does not belong here.
   which release it holds; it is written after the swap, because the slot then holds the previous app. Never go back
   to random slot names, and never overwrite a running core's bundle in place: an old process whose file was replaced
   loses its permission and gets `No route to host` until it restarts.
+- Every build signed as `dev.dogr.backend` has the same executable UUID per architecture: `scripts/mac-uuid` sets it
+  just before the signature, from `scripts/mac-sign` and `scripts/dev-link`. macOS allows the local network by UUID but
+  caches it by identifier alone, so an old copy in `versions/slot-N` with another UUID took the place of the installed
+  one each time macOS rebuilt its rules (a Wi-Fi drop is enough), and terminals got `No route to host` until macOS
+  corrected itself. In the log that is `nehelper`: `Received UUID ... does not match cached UUIDs`, and the kernel:
+  `reason: NECP`. Checked 2026-12-25 on macOS 27.0.1 with a throw-away signed app, about 30 s a run: with different
+  UUIDs the installed copy was blocked 9, 12 and 17 times, again and again; with one UUID 1 and 2 times, only at the
+  start. Never change the two values, never sign anything as `dev.dogr.backend` without that script, and never give them
+  to a program with another identifier (Apple's TN3179 wants a UUID no other program has). Builds up to `0.1.23-d5` have
+  UUIDs of their own, so the fault lasts until their folders under `versions/` are gone: close their terminals, and
+  the next install removes the folders. The suite can set it off too: its install tests register their scratch app with
+  LaunchServices, and an installed copy with another UUID is then blocked or asked about again (seen the same day; the
+  question names the installed app, so Allow is the right answer).
 - Build output goes where cargo's own `CARGO_TARGET_DIR` says, `target/` when it
   is unset. A machine may point it elsewhere (say, a bigger disk), and
   `AGENTS.local.md` says where this one does: read it before running `cargo` or

@@ -26,5 +26,7 @@ case ${out##*/} in
   dogr_backend | dogr_backend-* | dogr-backend) ;;
   *) exit 0 ;;
 esac
+# Same identifier as the installed core, so the same UUID too: another one would mix up its local network permission.
+python3 "$(dirname "$0")/mac-uuid" "$out"
 security unlock-keychain -p "" "$DGRN_DEV_KEYCHAIN"
 codesign --force --keychain "$DGRN_DEV_KEYCHAIN" --sign dgrn-dev --identifier dev.dogr.backend "$out"
